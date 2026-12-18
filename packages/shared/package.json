@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     "./geometry": "./src/geometry/index.ts",
-    "./protocol": "./src/protocol/index.ts"
+    "./protocol": "./src/protocol/index.ts",
+    "./time": "./src/time/clock.ts"
   },
   "scripts": {
     "typecheck": "tsc -p ."

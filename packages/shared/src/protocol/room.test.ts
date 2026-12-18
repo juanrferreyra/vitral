@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { PROTOCOL_VERSION, isRoomCode, parseClientMessage, type ClientMessage, type RoomState } from './messages';
-import { applyMessage, createRoom, disconnect } from './room';
+import {
+  PROTOCOL_VERSION,
+  contentKey,
+  isRoomCode,
+  parseClientMessage,
+  playbackPosition,
+  type ClientMessage,
+  type RoomState,
+} from './messages';
+import { PLAY_LEAD_MS, applyMessage, createRoom, disconnect } from './room';
 
 const phoneViewport = { width: 390, height: 844, dpr: 3 };
 
@@ -99,7 +107,7 @@ describe('applyMessage', () => {
       type: 'calibration',
       photo: { width: 1920, height: 1080 },
       devices: { [ana]: { status: 'ok', markers: 2, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1], error: 0.4 } },
-      framing: { x: 0, y: 0, width: 1, height: 0.5 },
+      framing: { x: 0, y: 0, width: 1, height: 0.5, rotation: 0 },
       content: { kind: 'testImage' },
     };
 
@@ -117,6 +125,58 @@ describe('applyMessage', () => {
     const rotated = apply(calibrated, juan, { type: 'viewport', viewport: { width: 844, height: 390, dpr: 3 } });
 
     expect(rotated.devices[0]?.calibration?.status).toBe('missing');
+  });
+});
+
+describe('reproducción', () => {
+  function showingRoom(): RoomState {
+    const calibrating = apply(roomWith(juan, ana), juan, { type: 'claimDirector' });
+    return apply(calibrating, juan, {
+      type: 'calibration',
+      photo: { width: 1920, height: 1080 },
+      devices: {},
+      framing: { x: 0, y: 0, width: 1, height: 0.5, rotation: 0 },
+      content: { kind: 'testImage' },
+    });
+  }
+
+  function at(room: RoomState, deviceId: string, message: ClientMessage, now: number): RoomState {
+    const result = applyMessage(room, deviceId, message, now);
+    if (!result.ok) throw new Error(result.message);
+    return result.room;
+  }
+
+  it('programa el arranque en el futuro y retoma desde donde se pausó', () => {
+    const playing = at(showingRoom(), juan, { type: 'play' }, 10_000);
+    const paused = at(playing, juan, { type: 'pause' }, 10_000 + PLAY_LEAD_MS + 4_000);
+    const resumed = at(paused, juan, { type: 'play' }, 60_000);
+
+    expect(playing.playback).toEqual({ playing: true, position: 0, startAt: 10_000 + PLAY_LEAD_MS });
+    expect(paused.playback).toMatchObject({ playing: false, position: 4 });
+    expect(playbackPosition(resumed.playback!, 60_000 + PLAY_LEAD_MS)).toBe(4);
+  });
+
+  it('cambiar de contenido detiene la reproducción y conserva el encuadre', () => {
+    const playing = at(showingRoom(), juan, { type: 'play' }, 10_000);
+    const withVideo = at(playing, juan, { type: 'setContent', content: { kind: 'video', id: 'aurora' } }, 11_000);
+
+    expect(withVideo.playback).toEqual({ playing: false, startAt: 0, position: 0 });
+    expect(withVideo.framing).toEqual(playing.framing);
+    expect(contentKey(withVideo.content!)).toBe('video:aurora');
+  });
+
+  it('solo el director controla la reproducción, pero cualquiera informa que cargó', () => {
+    const room = showingRoom();
+    const anaLoaded = at(room, ana, { type: 'assetReady', key: 'testImage' }, 1);
+
+    expect(applyMessage(room, ana, { type: 'play' }, 1)).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(anaLoaded.devices.find((d) => d.id === ana)?.assetReady).toBe('testImage');
+  });
+
+  it('no acepta contenido antes de calibrar', () => {
+    const calibrating = apply(roomWith(juan), juan, { type: 'claimDirector' });
+
+    expect(applyMessage(calibrating, juan, { type: 'setContent', content: { kind: 'testImage' } }, 1)).toMatchObject({ ok: false });
   });
 });
 

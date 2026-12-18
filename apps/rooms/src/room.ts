@@ -94,6 +94,11 @@ export class Room extends DurableObject<Env> {
     const message = parseClientMessage(json);
     if (!message) return this.send(ws, invalid('Mensaje inválido'));
 
+    if (message.type === 'clockPing') {
+      // Date.now() en Workers es la hora de llegada del mensaje: justo lo que necesita la estimación tipo NTP.
+      return this.send(ws, { type: 'clockPong', t0: message.t0, server: Date.now() });
+    }
+
     const attachment = attachmentOf(ws);
     const deviceId = message.type === 'hello' ? message.deviceId : attachment.deviceId;
     if (!deviceId) return this.send(ws, invalid('Primero hay que unirse al grupo'));

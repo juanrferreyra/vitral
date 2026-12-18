@@ -12,6 +12,24 @@
   const readyCount = $derived(screens.filter((d) => d.ready).length);
   let qr = $state<string | null>(null);
   let showQr = $state(true);
+  let copied = $state(false);
+  const canShare = typeof navigator.share === 'function';
+
+  /** Para sumar dispositivos que no pueden escanear (otra ventana de la compu, alguien por WhatsApp). */
+  async function shareLink() {
+    const url = joinUrl(client.code);
+    if (canShare) {
+      await navigator.share({ title: 'Vitral', text: `Sumate al grupo ${client.code}`, url }).catch(() => undefined);
+      return;
+    }
+    const ok = await navigator.clipboard?.writeText(url).then(
+      () => true,
+      () => false,
+    );
+    if (!ok) return void prompt('Copiá este link:', url);
+    copied = true;
+    setTimeout(() => (copied = false), 2000);
+  }
 
   $effect(() => {
     QRCode.toDataURL(joinUrl(client.code), { margin: 1, width: 360, color: { dark: '#0b0d12', light: '#ffffff' } }).then(
@@ -44,7 +62,10 @@
       <img src={qr} alt="QR para unirse al grupo" />
       <p class="muted">Escaneen para sumarse</p>
     {/if}
-    <button class="secondary small" onclick={() => (showQr = !showQr)}>{showQr ? 'Ocultar QR' : 'Mostrar QR'}</button>
+    <div class="qr-actions">
+      <button class="secondary small" onclick={() => (showQr = !showQr)}>{showQr ? 'Ocultar QR' : 'Mostrar QR'}</button>
+      <button class="secondary small" onclick={shareLink}>{copied ? '✓ Copiado' : canShare ? 'Compartir link' : 'Copiar link'}</button>
+    </div>
   </section>
 
   <ul class="devices">
@@ -108,6 +129,10 @@
   }
   .qr p {
     margin: 0;
+  }
+  .qr-actions {
+    display: flex;
+    gap: 0.5rem;
   }
   .small {
     padding: 0.4rem 0.8rem;

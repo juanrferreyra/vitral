@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { toMat3 } from '@vitral/shared/geometry';
+  import { toMat3, type RotatedRect } from '@vitral/shared/geometry';
+  import { contentKey, playbackPosition, type Content } from '@vitral/shared/protocol';
+  import { videoSrc } from '../content/catalog';
   import { colorFor } from '../lib/device';
+  import { SyncedVideo } from '../playback/syncedVideo';
+  import { imageLayer, videoLayer, type FramedLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
-  import { WarpedRenderer } from '../render/warpedRenderer';
+  import { WarpedRenderer, type Layer } from '../render/warpedRenderer';
+  import { sceneLayer } from '../scenes';
   import type { RoomClient } from '../net/roomClient.svelte';
 
   let { client }: { client: RoomClient } = $props();
@@ -12,30 +17,95 @@
   let renderer: WarpedRenderer | undefined = $state();
   let width = $state(window.innerWidth);
   let height = $state(window.innerHeight);
+  let failed = $state<string | null>(null);
+  let blocked = $state(false);
 
   const me = $derived(client.me!);
-  const director = $derived(client.room!.devices.find((d) => d.id === client.room!.directorId));
+  const room = $derived(client.room!);
+  const director = $derived(room.devices.find((d) => d.id === room.directorId));
   // Cada mensaje de la sala trae objetos nuevos: con claves de texto, los efectos solo corren si cambian los valores.
   const homographyKey = $derived(me.calibration?.homography ? JSON.stringify(me.calibration.homography) : '');
-  const framingKey = $derived(client.room!.framing ? JSON.stringify(client.room!.framing) : '');
+  const framingKey = $derived(room.framing ? JSON.stringify(room.framing) : '');
+  const contentJson = $derived(room.content ? JSON.stringify(room.content) : '');
   const homography = $derived(homographyKey ? toMat3(JSON.parse(homographyKey) as number[]) : undefined);
+
+  let layer: Layer | null = null;
+  let video: SyncedVideo | null = null;
+
+  /** Posición de la reproducción en segundos, según el reloj sincronizado con el servidor. */
+  function position(): number {
+    const playback = client.room?.playback;
+    return playback ? playbackPosition(playback, client.clock.now()) : 0;
+  }
+
+  function markReady(key: string) {
+    if (client.me?.assetReady !== key) client.send({ type: 'assetReady', key });
+  }
+
+  function buildLayer(content: Content, framing: RotatedRect): Layer | null {
+    switch (content.kind) {
+      case 'testImage':
+        markReady(contentKey(content));
+        return imageLayer(testImage(), framing);
+      case 'video': {
+        const player = new SyncedVideo(videoSrc(content.id), {
+          onReady: () => markReady(contentKey(content)),
+          onBlocked: (value) => (blocked = value),
+        });
+        // Un error tardío del video anterior no debe pisar el aviso del contenido actual.
+        player.element.addEventListener('error', () => video === player && (failed = 'No pude cargar el video.'), {
+          once: true,
+        });
+        video = player;
+        return videoLayer(player.element, framing);
+      }
+      case 'scene': {
+        const scene = sceneLayer(content);
+        if (!scene) failed = 'Esta versión no conoce esa animación: recargá la página.';
+        else markReady(contentKey(content));
+        return scene;
+      }
+    }
+  }
 
   onMount(() => {
     renderer = new WarpedRenderer(canvas);
-    return () => renderer?.dispose();
+    renderer.setClock(position, () => {
+      const playback = client.room?.playback;
+      video?.sync(position(), playback?.playing ?? false);
+    });
+    return () => {
+      video?.dispose();
+      renderer?.dispose();
+    };
+  });
+
+  $effect(() => {
+    if (!renderer || !contentJson) return;
+    const content = JSON.parse(contentJson) as Content;
+    failed = null;
+    blocked = false;
+    untrack(() => {
+      video?.dispose();
+      video = null;
+      layer = buildLayer(content, room.framing ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 });
+      renderer!.setLayer(layer);
+    });
   });
 
   $effect(() => {
     if (!renderer || !framingKey) return;
-    renderer.setImage(testImage(), JSON.parse(framingKey));
-    // La homografía no es dependencia de este efecto: tiene el suyo, y re-subir la imagen por ella sería en vano.
-    untrack(() => homography && renderer!.setHomography(homography) && renderer!.render());
+    const framing = JSON.parse(framingKey) as RotatedRect;
+    untrack(() => {
+      (layer as FramedLayer | null)?.setFraming?.(framing);
+      renderer!.render();
+    });
   });
 
   $effect(() => {
-    if (!renderer || !homography || !framingKey) return;
+    if (!renderer || !homography) return;
     renderer.resize(width, height, window.devicePixelRatio || 1);
-    if (renderer.setHomography(homography)) renderer.render();
+    renderer.setHomography(homography);
   });
 </script>
 
@@ -54,6 +124,10 @@
     <h2>No te pude ubicar</h2>
     <p>Subí el brillo, sacá reflejos y pedile a {director?.name ?? 'quien saca la foto'} que recalibre.</p>
   </main>
+{:else if failed}
+  <div class="toast">{failed}</div>
+{:else if blocked}
+  <button class="fill center unblock" onclick={() => video?.resume()}>Tocá para empezar</button>
 {/if}
 
 <style>
@@ -81,5 +155,23 @@
     font-size: 2rem;
     font-weight: 900;
     color: #0b0d12;
+  }
+  .unblock {
+    position: fixed;
+    inset: 0;
+    border-radius: 0;
+    background: rgba(0, 0, 0, 0.6);
+    font-size: 1.4rem;
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    top: 1rem;
+    transform: translateX(-50%);
+    background: var(--bad);
+    color: #fff;
+    padding: 0.5rem 1rem;
+    border-radius: 999px;
+    font-weight: 600;
   }
 </style>

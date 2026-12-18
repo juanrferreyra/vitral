@@ -2,11 +2,16 @@ import {
   MAX_DEVICES_PER_ROOM,
   MAX_SCREEN_NUMBER,
   PROTOCOL_VERSION,
+  playbackPosition,
   type ClientMessage,
   type DeviceState,
+  type Playback,
   type RoomState,
   type Viewport,
 } from './messages';
+
+/** Margen entre el "play" y el arranque real: tiempo para que el estado llegue a todas las pantallas. */
+export const PLAY_LEAD_MS = 1500;
 
 export type RoomResult =
   | { ok: true; room: RoomState }
@@ -47,11 +52,23 @@ function clearCalibration(room: RoomState): RoomState {
     photo: undefined,
     framing: undefined,
     content: undefined,
+    playback: undefined,
     devices: room.devices.map(({ calibration: _calibration, scanStatus: _scanStatus, ...device }) => device),
   };
 }
 
-const DIRECTOR_ONLY = new Set<ClientMessage['type']>(['scanStatus', 'calibration', 'recalibrate', 'releaseDirector']);
+const DIRECTOR_ONLY = new Set<ClientMessage['type']>([
+  'scanStatus',
+  'calibration',
+  'recalibrate',
+  'releaseDirector',
+  'setContent',
+  'setFraming',
+  'play',
+  'pause',
+]);
+
+const STOPPED: Playback = { playing: false, startAt: 0, position: 0 };
 
 /** Si quien sacaba la foto se desconectó, cualquiera puede devolver la sala al lobby para no quedar trabados. */
 function directorGone(room: RoomState): boolean {
@@ -126,11 +143,39 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
         photo: message.photo,
         framing: message.framing,
         content: message.content,
+        playback: STOPPED,
         devices: room.devices.map((d) => ({
           ...d,
           calibration: d.id === deviceId ? undefined : (message.devices[d.id] ?? { status: 'missing', markers: 0 }),
         })),
       });
+    case 'setContent':
+      if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
+      return touched({ ...room, content: message.content, framing: message.framing ?? room.framing, playback: STOPPED });
+    case 'setFraming':
+      if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
+      return touched({ ...room, framing: message.framing });
+    case 'play': {
+      const playback = room.playback ?? STOPPED;
+      if (playback.playing) return touched(room);
+      return touched({
+        ...room,
+        playback: { playing: true, position: playback.position, startAt: now + PLAY_LEAD_MS - playback.position * 1000 },
+      });
+    }
+    case 'pause': {
+      const playback = room.playback ?? STOPPED;
+      if (!playback.playing) return touched(room);
+      return touched({
+        ...room,
+        playback: { playing: false, startAt: playback.startAt, position: Math.max(0, playbackPosition(playback, now)) },
+      });
+    }
+    case 'assetReady':
+      return touched(updateDevice(room, deviceId, { assetReady: message.key }));
+    case 'clockPing':
+      // Lo responde el Durable Object antes de llegar acá; no cambia el estado.
+      return { ok: true, room };
   }
 }
 

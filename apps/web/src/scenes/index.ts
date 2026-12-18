@@ -1,0 +1,13 @@
+import type { Content } from '@vitral/shared/protocol';
+import type { Layer } from '../render/warpedRenderer';
+import { riverLayer } from './river';
+
+type SceneContent = Extract<Content, { kind: 'scene' }>;
+
+const FACTORIES: Record<string, (content: SceneContent) => Layer> = {
+  river: riverLayer,
+};
+
+export function sceneLayer(content: SceneContent): Layer | null {
+  return FACTORIES[content.id]?.(content) ?? null;
+}

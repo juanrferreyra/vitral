@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -46,10 +46,62 @@ export const deviceCalibrationSchema = z.object({
 });
 export type DeviceCalibration = z.infer<typeof deviceCalibrationSchema>;
 
-export const rectSchema = z.object({ x: finite, y: finite, width: z.number().positive(), height: z.number().positive() });
+/** Rectángulo del contenido en el lienzo, rotado `rotation` radianes alrededor de su centro. */
+export const framingSchema = z.object({
+  x: finite,
+  y: finite,
+  width: z.number().positive(),
+  height: z.number().positive(),
+  rotation: finite.default(0),
+});
+export type Framing = z.infer<typeof framingSchema>;
 
-export const contentSchema = z.discriminatedUnion('kind', [z.object({ kind: z.literal('testImage') })]);
+/** Se interpola en rutas de archivos (videos/{id}.mp4): solo minúsculas, dígitos y guiones. */
+const contentId = z.string().regex(/^[a-z0-9-]{1,40}$/);
+
+/** Camino que recorren las escenas, calculado una sola vez por el director para que todas las pantallas usen el mismo. */
+export const scenePathSchema = z.object({
+  points: z.array(vec2).min(2).max(64),
+  closed: z.boolean(),
+});
+export type ScenePath = z.infer<typeof scenePathSchema>;
+
+export const contentSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('testImage') }),
+  z.object({ kind: z.literal('video'), id: contentId }),
+  z.object({
+    kind: z.literal('scene'),
+    id: contentId,
+    seed: z.number().int().min(0).max(2 ** 31),
+    path: scenePathSchema,
+    /** Tamaño típico de una pantalla en el lienzo: las escenas dimensionan todo en proporción. */
+    scale: z.number().positive().max(10),
+  }),
+]);
 export type Content = z.infer<typeof contentSchema>;
+
+/** Identifica el recurso que cada pantalla tiene que tener cargado antes del play. */
+export function contentKey(content: Content): string {
+  switch (content.kind) {
+    case 'testImage':
+      return 'testImage';
+    case 'video':
+      return `video:${content.id}`;
+    case 'scene':
+      return `scene:${content.id}:${content.seed}`;
+  }
+}
+
+/** Reproducción: si `playing`, la posición en segundos es (ahoraServidor - startAt) / 1000; si no, `position`. */
+export interface Playback {
+  playing: boolean;
+  startAt: number;
+  position: number;
+}
+
+export function playbackPosition(playback: Playback, serverNow: number): number {
+  return playback.playing ? (serverNow - playback.startAt) / 1000 : playback.position;
+}
 
 const deviceId = z.string().min(8).max(64);
 
@@ -73,10 +125,17 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('calibration'),
     photo: z.object({ width: z.number().positive(), height: z.number().positive() }),
     devices: z.record(deviceId, deviceCalibrationSchema),
-    framing: rectSchema,
+    framing: framingSchema,
     content: contentSchema,
   }),
   z.object({ type: z.literal('recalibrate') }),
+  z.object({ type: z.literal('setContent'), content: contentSchema, framing: framingSchema.optional() }),
+  z.object({ type: z.literal('setFraming'), framing: framingSchema }),
+  z.object({ type: z.literal('play') }),
+  z.object({ type: z.literal('pause') }),
+  z.object({ type: z.literal('assetReady'), key: z.string().max(120) }),
+  /** Sincronización de reloj: el servidor responde solo a quien pregunta, sin tocar el estado. */
+  z.object({ type: z.literal('clockPing'), t0: finite }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -93,6 +152,8 @@ export interface DeviceState {
   markers?: MarkerPlacement[];
   scanStatus?: CalibrationStatus;
   calibration?: DeviceCalibration;
+  /** `contentKey` del último contenido que esta pantalla terminó de cargar. */
+  assetReady?: string;
 }
 
 export interface RoomState {
@@ -103,12 +164,14 @@ export interface RoomState {
   devices: DeviceState[];
   directorId?: string;
   photo?: { width: number; height: number };
-  framing?: z.infer<typeof rectSchema>;
+  framing?: Framing;
   content?: Content;
+  playback?: Playback;
 }
 
 export type ServerMessage =
   | { type: 'state'; room: RoomState; you: string }
+  | { type: 'clockPong'; t0: number; server: number }
   | { type: 'error'; code: 'version' | 'full' | 'invalid' | 'forbidden'; message: string };
 
 export function parseClientMessage(raw: unknown): ClientMessage | null {

@@ -1,13 +1,16 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { boundingRect, coverRect, screenQuad, toMat3 } from '@vitral/shared/geometry';
+  import { onMount, untrack } from 'svelte';
+  import { rotatedCorners, screenQuad, splinePolyline, toMat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
   import type { CalibrationStatus, DeviceCalibration } from '@vitral/shared/protocol';
   import type { DetectRequest, DetectResponse } from '../calibration/detector.worker';
   import DetectorWorker from '../calibration/detector.worker?worker';
   import { MarkerAccumulator, solveCalibration, type DeviceSolution } from '../calibration/solve';
+  import { coverScreens, pinch, rotateAround, zoomAround } from '../director/framing';
+  import { findVideo } from '../content/catalog';
   import { colorFor } from '../lib/device';
-  import { TEST_IMAGE_ASPECT } from '../render/testImage';
+  import { TEST_IMAGE_ASPECT, testImage } from '../render/testImage';
   import type { RoomClient } from '../net/roomClient.svelte';
+  import ShowControls from './ShowControls.svelte';
 
   let { client }: { client: RoomClient } = $props();
 
@@ -28,6 +31,9 @@
   let detectMs = $state(0);
   let photo = $state({ width: 0, height: 0 });
   let showOutlines = $state(true);
+  let editing = $state(false);
+  /** Encuadre mientras el director lo arrastra, antes de que vuelva confirmado por el servidor. */
+  let localFraming = $state<RotatedRect | null>(null);
 
   const room = $derived(client.room!);
   const calibrating = $derived(room.phase === 'calibrating');
@@ -56,26 +62,102 @@
     client.send({ type: 'scanStatus', statuses });
   }
 
-  function drawOverlay() {
+  /** Cómo se ve la foto dentro del overlay (el video usa object-fit: contain). */
+  function viewMapping() {
     const rect = overlay.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    overlay.width = Math.round(rect.width * dpr);
-    overlay.height = Math.round(rect.height * dpr);
-    const ctx = overlay.getContext('2d')!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, rect.width, rect.height);
     // Si el director recargó en plena muestra, el detector no corre: se usa el tamaño del video o el de la calibración.
     const frame = photo.width
       ? photo
       : video?.videoWidth
         ? { width: video.videoWidth, height: video.videoHeight }
         : (room.photo ?? photo);
-    if (!showOutlines || !frame.width) return;
+    const scale = frame.width ? Math.min(rect.width / frame.width, rect.height / frame.height) : 1;
+    return {
+      rect,
+      frame,
+      scale,
+      offsetX: (rect.width - frame.width * scale) / 2,
+      offsetY: (rect.height - frame.height * scale) / 2,
+      // El lienzo son coordenadas de la foto de calibración divididas por su ancho.
+      canvasWidth: room.photo?.width ?? frame.width,
+    };
+  }
 
-    // El video se muestra con object-fit: contain.
-    const scale = Math.min(rect.width / frame.width, rect.height / frame.height);
-    const offsetX = (rect.width - frame.width * scale) / 2;
-    const offsetY = (rect.height - frame.height * scale) / 2;
+  function canvasToView(p: Vec2, m = viewMapping()): Vec2 {
+    return { x: m.offsetX + p.x * m.canvasWidth * m.scale, y: m.offsetY + p.y * m.canvasWidth * m.scale };
+  }
+
+  function viewToCanvas(event: { clientX: number; clientY: number }, m = viewMapping()): Vec2 {
+    return {
+      x: (event.clientX - m.rect.left - m.offsetX) / m.scale / m.canvasWidth,
+      y: (event.clientY - m.rect.top - m.offsetY) / m.scale / m.canvasWidth,
+    };
+  }
+
+  const framing = $derived(localFraming ?? room.framing ?? null);
+
+  function drawContentPreview(ctx: CanvasRenderingContext2D, m: ReturnType<typeof viewMapping>, dpr: number) {
+    const content = room.content;
+    if (!content) return;
+    if (content.kind === 'scene') {
+      if (!showOutlines) return;
+      const line = splinePolyline(content.path.points, content.path.closed).map((p) => canvasToView(p, m));
+      ctx.setLineDash([8, 8]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.beginPath();
+      line.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      return;
+    }
+    if (!editing || !framing) return;
+    const [topLeft, topRight, bottomRight, bottomLeft] = rotatedCorners(framing).map((p) => canvasToView(p, m));
+    if (content.kind === 'testImage') {
+      const image = testImage();
+      // Transformación afín que lleva la imagen a su rectángulo (rotado) en la vista.
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.setTransform(
+        (dpr * (topRight!.x - topLeft!.x)) / image.width,
+        (dpr * (topRight!.y - topLeft!.y)) / image.width,
+        (dpr * (bottomLeft!.x - topLeft!.x)) / image.height,
+        (dpr * (bottomLeft!.y - topLeft!.y)) / image.height,
+        dpr * topLeft!.x,
+        dpr * topLeft!.y,
+      );
+      ctx.drawImage(image, 0, 0);
+      ctx.restore();
+    }
+    ctx.beginPath();
+    [topLeft, topRight, bottomRight, bottomLeft].forEach((p, i) => (i === 0 ? ctx.moveTo(p!.x, p!.y) : ctx.lineTo(p!.x, p!.y)));
+    ctx.closePath();
+    if (content.kind === 'video') {
+      ctx.fillStyle = 'rgba(124,92,255,0.25)';
+      ctx.fill();
+      ctx.font = '600 16px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fff';
+      const center = { x: (topLeft!.x + bottomRight!.x) / 2, y: (topLeft!.y + bottomRight!.y) / 2 };
+      ctx.fillText(findVideo(content.id)?.title ?? 'Video', center.x, center.y);
+    }
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+  }
+
+  function drawOverlay() {
+    const m = viewMapping();
+    const { rect, frame, scale, offsetX, offsetY } = m;
+    const dpr = window.devicePixelRatio || 1;
+    overlay.width = Math.round(rect.width * dpr);
+    overlay.height = Math.round(rect.height * dpr);
+    const ctx = overlay.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    if (!frame.width) return;
+    if (!calibrating) drawContentPreview(ctx, m, dpr);
+    if (!showOutlines) return;
 
     const shown = calibrating
       ? solutions
@@ -128,7 +210,7 @@
       type: 'calibration',
       photo: { ...photo },
       devices,
-      framing: coverRect(boundingRect(quads), TEST_IMAGE_ASPECT),
+      framing: coverScreens(located.map((s) => screenQuad(s.homography!)), TEST_IMAGE_ASPECT),
       content: { kind: 'testImage' },
     });
   }
@@ -136,8 +218,89 @@
   function recalibrate() {
     accumulator.clear();
     solutions = [];
+    editing = false;
     client.send({ type: 'recalibrate' });
   }
+
+  // --- Encuadre con gestos: un dedo mueve; dos dedos escalan y rotan; rueda = zoom, Shift + rueda = rotar.
+  const pointers = new Map<number, Vec2>();
+  let activePointers = $state(0);
+  let sendPending = $state(false);
+  let lastSentJson = '';
+  let lastSentAt = 0;
+  let sendTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function sendFraming() {
+    clearTimeout(sendTimer);
+    sendPending = false;
+    if (!localFraming) return;
+    const json = JSON.stringify(localFraming);
+    if (json === lastSentJson) return;
+    lastSentJson = json;
+    lastSentAt = performance.now();
+    client.send({ type: 'setFraming', framing: localFraming });
+  }
+
+  /** Hasta ~10 actualizaciones por segundo: las pantallas siguen el gesto en vivo sin saturar la sala. */
+  function queueFraming(next: RotatedRect) {
+    localFraming = next;
+    drawOverlay();
+    const wait = 100 - (performance.now() - lastSentAt);
+    clearTimeout(sendTimer);
+    if (wait <= 0) return sendFraming();
+    sendPending = true;
+    sendTimer = setTimeout(sendFraming, wait);
+  }
+
+  function onPointerDown(event: PointerEvent) {
+    if (!editing || !framing) return;
+    overlay.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, viewToCanvas(event));
+    activePointers = pointers.size;
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    if (!editing || !framing || !pointers.has(event.pointerId)) return;
+    const previous = new Map(pointers);
+    pointers.set(event.pointerId, viewToCanvas(event));
+    const [a, b = a] = [...pointers.keys()].slice(0, 2);
+    queueFraming(pinch(framing, previous.get(a!)!, previous.get(b!)!, pointers.get(a!)!, pointers.get(b!)!));
+  }
+
+  function onPointerUp(event: PointerEvent) {
+    pointers.delete(event.pointerId);
+    activePointers = pointers.size;
+    if (pointers.size === 0) sendFraming();
+  }
+
+  /** Píxeles por unidad de `deltaMode`: Firefox mide la rueda en líneas. */
+  const WHEEL_UNIT = [1, 16, 400];
+
+  function onWheel(event: WheelEvent) {
+    if (!editing || !framing) return;
+    event.preventDefault();
+    // Con Shift, varios navegadores y macOS convierten la rueda en scroll horizontal: el valor llega en deltaX.
+    const delta = (event.deltaY || event.deltaX) * (WHEEL_UNIT[event.deltaMode] ?? 1);
+    const anchor = viewToCanvas(event);
+    queueFraming(event.shiftKey ? rotateAround(framing, anchor, delta * 0.002) : zoomAround(framing, anchor, Math.exp(-delta * 0.0015)));
+  }
+
+  $effect(() => {
+    // Cuando el servidor confirma el último encuadre enviado y no hay gesto ni envío en curso, se suelta la copia local.
+    const confirmed = (room.framing ? JSON.stringify(room.framing) : '') === lastSentJson;
+    const idle = activePointers === 0 && !sendPending;
+    if (confirmed && idle && localFraming) localFraming = null;
+  });
+
+  $effect(() => {
+    if (editing) return;
+    untrack(() => {
+      if (sendPending) sendFraming();
+      pointers.clear();
+      activePointers = 0;
+      localFraming = null;
+    });
+  });
 
   onMount(() => {
     let stream: MediaStream | undefined;
@@ -205,6 +368,7 @@
     window.addEventListener('resize', onResize);
 
     return () => {
+      clearTimeout(sendTimer);
       stopped = true;
       worker.terminate();
       stream?.getTracks().forEach((t) => t.stop());
@@ -215,6 +379,8 @@
   $effect(() => {
     void room;
     void showOutlines;
+    void editing;
+    void framing;
     if (overlay) drawOverlay();
   });
 </script>
@@ -223,7 +389,15 @@
   <div class="viewport">
     <!-- svelte-ignore a11y_media_has_caption -->
     <video bind:this={video} playsinline muted></video>
-    <canvas bind:this={overlay}></canvas>
+    <canvas
+      bind:this={overlay}
+      class:editing
+      onpointerdown={onPointerDown}
+      onpointermove={onPointerMove}
+      onpointerup={onPointerUp}
+      onpointercancel={onPointerUp}
+      onwheel={onWheel}
+    ></canvas>
     {#if cameraError}<div class="center fill camera-error">{cameraError}</div>{/if}
   </div>
 
@@ -234,6 +408,8 @@
         <span class="muted">{located.length}/{screens.length} ubicadas · {Math.round(detectMs)} ms</span>
       </p>
       {#if detectError}<p class="hint error">{detectError}</p>{/if}
+    {:else if editing}
+      <p class="hint">Arrastrá para mover; con dos dedos, escalá y rotá. <span class="muted">En la compu: rueda = zoom, Shift + rueda = rotar.</span></p>
     {:else}
       <p class="hint">Desde acá se ve completo. <span class="muted">No muevas el celu ni las pantallas.</span></p>
     {/if}
@@ -248,19 +424,16 @@
       {/each}
     </ul>
 
-    <div class="actions">
-      {#if calibrating}
+    {#if calibrating}
+      <div class="actions">
         <button onclick={confirm} disabled={located.length === 0}>
           {located.length === screens.length ? '¡Listo! Mostrar' : `Mostrar igual (${located.length}/${screens.length})`}
         </button>
-      {:else}
-        <button onclick={recalibrate}>Recalibrar</button>
-        <button class="secondary" onclick={() => (showOutlines = !showOutlines)}>
-          {showOutlines ? 'Ocultar contornos' : 'Ver contornos'}
-        </button>
-      {/if}
-      <button class="secondary" onclick={() => client.send({ type: 'releaseDirector' })}>Salir</button>
-    </div>
+        <button class="secondary" onclick={() => client.send({ type: 'releaseDirector' })}>Salir</button>
+      </div>
+    {:else}
+      <ShowControls {client} bind:editing bind:showOutlines onRecalibrate={recalibrate} onFraming={queueFraming} />
+    {/if}
   </section>
 </main>
 
@@ -282,6 +455,10 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+  canvas.editing {
+    touch-action: none;
+    cursor: grab;
   }
   .camera-error {
     position: absolute;

@@ -85,3 +85,22 @@ export function coverRect(target: Rect, aspect: number): Rect {
     height,
   };
 }
+
+export interface RotatedRect extends Rect {
+  /** Radianes, alrededor del centro del rectángulo. */
+  rotation: number;
+}
+
+/** Esquinas TL, TR, BR, BL de un rectángulo rotado. */
+export function rotatedCorners({ x, y, width, height, rotation }: RotatedRect): Vec2[] {
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return [
+    [-width / 2, -height / 2],
+    [width / 2, -height / 2],
+    [width / 2, height / 2],
+    [-width / 2, height / 2],
+  ].map(([dx, dy]) => ({ x: cx + dx! * cos - dy! * sin, y: cy + dx! * sin + dy! * cos }));
+}

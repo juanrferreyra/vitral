@@ -1,5 +1,23 @@
 import * as THREE from 'three';
-import { canvasToClipMatrix, type Mat3, type Rect } from '@vitral/shared/geometry';
+import { canvasToClipMatrix, type Mat3 } from '@vitral/shared/geometry';
+
+export interface FrameContext {
+  /** Segundos de reproducción según el reloj de la sala. */
+  time: number;
+  /** Tamaño del drawing buffer en píxeles físicos (para tamaños de punto en shaders). */
+  pixelWidth: number;
+  pixelHeight: number;
+}
+
+/** Algo que se dibuja en coordenadas del lienzo. */
+export interface Layer {
+  object: THREE.Object3D;
+  /** Si es true, se redibuja en cada frame; si no, solo cuando algo cambia. */
+  animated: boolean;
+  background?: THREE.ColorRepresentation;
+  update?(frame: FrameContext): void;
+  dispose(): void;
+}
 
 /**
  * Dibuja contenido definido en el lienzo (coordenadas de la foto del director) deformado para esta pantalla.
@@ -9,11 +27,19 @@ export class WarpedRenderer {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.Camera();
-  private content: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null = null;
+  private layer: Layer | null = null;
+  private hasProjection = false;
+  private time: () => number = () => 0;
+  private beforeFrame: (() => void) | null = null;
+  private size = new THREE.Vector2();
 
   private onContextRestored = () => {
     // iOS/Android descartan el contexto WebGL al bloquear la pantalla; Three lo reconstruye y hay que volver a subir todo.
-    if (this.content?.material.map) this.content.material.map.needsUpdate = true;
+    this.layer?.object.traverse((node) => {
+      const material = (node as THREE.Mesh).material as THREE.Material | undefined;
+      const map = (material as THREE.MeshBasicMaterial | undefined)?.map;
+      if (map) map.needsUpdate = true;
+    });
     this.render();
   };
 
@@ -29,57 +55,57 @@ export class WarpedRenderer {
     // Matrix4.set recibe los valores en orden row-major, igual que los devuelve canvasToClipMatrix.
     this.camera.projectionMatrix.set(...(clip as Parameters<THREE.Matrix4['set']>));
     this.camera.projectionMatrixInverse.identity();
+    this.hasProjection = true;
+    this.render();
     return true;
   }
 
-  /** Coloca una imagen en el rectángulo `frame` del lienzo (y hacia abajo, como la foto). */
-  setImage(source: TexImageSource, frame: Rect): void {
-    this.clearContent();
-    const { x, y, width, height } = frame;
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute([x, y, 0, x + width, y, 0, x + width, y + height, 0, x, y + height, 0], 3),
-    );
-    // La textura se sube con flipY: v = 1 es el borde superior de la imagen.
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 1, 0, 0, 0], 2));
-    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+  /** Reloj de la reproducción (segundos) y un gancho que corre antes de cada frame animado. */
+  setClock(time: () => number, beforeFrame: (() => void) | null = null): void {
+    this.time = time;
+    this.beforeFrame = beforeFrame;
+  }
 
-    const texture = new THREE.Texture(source);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-    texture.needsUpdate = true;
-
-    const material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide, depthTest: false });
-    this.content = new THREE.Mesh(geometry, material);
-    // La proyección es singular en z: el frustum que calcula Three no sirve para descartar objetos.
-    this.content.frustumCulled = false;
-    this.scene.add(this.content);
+  setLayer(layer: Layer | null): void {
+    if (this.layer) {
+      this.scene.remove(this.layer.object);
+      this.layer.dispose();
+    }
+    this.layer = layer;
+    this.renderer.setClearColor(layer?.background ?? '#000');
+    if (layer) {
+      // La proyección es singular en z: el frustum que calcula Three no sirve para descartar objetos.
+      layer.object.traverse((node) => (node.frustumCulled = false));
+      this.scene.add(layer.object);
+    }
+    this.renderer.setAnimationLoop(layer?.animated ? () => this.frame() : null);
+    this.render();
   }
 
   resize(width: number, height: number, dpr: number): void {
     this.renderer.setPixelRatio(Math.min(dpr, 3));
     this.renderer.setSize(width, height, false);
+    this.render();
   }
 
   render(): void {
+    if (!this.hasProjection) return;
+    this.renderer.getDrawingBufferSize(this.size);
+    this.layer?.update?.({ time: this.time(), pixelWidth: this.size.x, pixelHeight: this.size.y });
     this.renderer.render(this.scene, this.camera);
   }
 
   dispose(): void {
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
-    this.clearContent();
+    this.renderer.setAnimationLoop(null);
+    this.setLayer(null);
     this.renderer.dispose();
     // dispose() no suelta el contexto: tras varias recalibraciones, Chrome Android llega al tope de contextos WebGL.
     this.renderer.forceContextLoss();
   }
 
-  private clearContent(): void {
-    if (!this.content) return;
-    this.scene.remove(this.content);
-    this.content.geometry.dispose();
-    this.content.material.map?.dispose();
-    this.content.material.dispose();
-    this.content = null;
+  private frame(): void {
+    this.beforeFrame?.();
+    this.render();
   }
 }

@@ -422,14 +422,14 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 
 ## 13. Roadmap por fases
 
-### Fase 0 — Spike de la magia (1-2 fines de semana)
+### Fase 0 — Spike de la magia (1-2 fines de semana) ✅
 **Objetivo: probar lo riesgoso antes de construir nada lindo.**
 - Página que muestra marcadores con IDs fijos según `?id=n`.
 - Página de cámara que detecta, calcula `H_i` y muestra el overlay.
 - Copiar a mano las matrices y mostrar una **imagen estática** deformada en 2-3 celulares.
 - ✅ Éxito = desde el punto de la foto, la imagen se ve continua entre pantallas.
 
-### Fase 1 — MVP jugable
+### Fase 1 — MVP jugable ✅
 - Servidor de salas, QR, roles, reconexión.
 - Flujo de calibración completo con feedback por dispositivo.
 - Reloj sincronizado + arranque programado.
@@ -438,8 +438,8 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Deploy: GitHub Pages + Worker de salas con GitHub Actions.
 
 ### Fase 2 — Escenas procedurales
-- Análisis de layout + spline.
-- Motor de escenas + Río de luz, Saltarín y Gran Premio.
+- Análisis de layout + spline. ✅
+- Motor de escenas + Río de luz ✅, Saltarín y Gran Premio.
 - Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
 - Audio en un dispositivo, sincronizado.
 

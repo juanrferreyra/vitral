@@ -9,6 +9,7 @@ import {
 import { roomSocketUrl } from '../lib/config';
 import { deviceId, deviceName, deviceSecret } from '../lib/device';
 import { currentViewport } from '../lib/screen';
+import { ClockSync } from './clockSync';
 
 /** 4000: otra pestaña abrió el grupo con la misma identidad (por ejemplo, "Duplicar pestaña"). */
 const FATAL_CLOSE_CODES = new Set([4000, 4400, 4404, 4410]);
@@ -26,6 +27,13 @@ export class RoomClient {
 
   me = $derived<DeviceState | undefined>(this.room?.devices.find((d) => d.id === this.you));
   isDirector = $derived(this.room?.directorId === this.you);
+  /** Error máximo del reloj sincronizado (rtt/2), en ms; null hasta la primera medición. */
+  clockError = $state<number | null>(null);
+
+  readonly clock = new ClockSync(
+    (t0) => this.send({ type: 'clockPing', t0 }),
+    () => (this.clockError = Math.round(this.clock.rtt / 2)),
+  );
 
   private socket: WebSocket | null = null;
   private retries = 0;
@@ -57,6 +65,7 @@ export class RoomClient {
     clearTimeout(this.reconnectTimer);
     clearTimeout(this.resizeTimer);
     clearInterval(this.pingTimer);
+    this.clock.stop();
     window.removeEventListener('resize', this.onResize);
     this.socket?.close();
   }
@@ -81,6 +90,7 @@ export class RoomClient {
         viewport: currentViewport(),
       });
       if (this.pattern) this.send({ type: 'pattern', markers: this.pattern });
+      this.clock.start();
     };
 
     socket.onmessage = (event) => {
@@ -89,6 +99,8 @@ export class RoomClient {
       if (message.type === 'state') {
         this.room = message.room;
         this.error = null;
+      } else if (message.type === 'clockPong') {
+        this.clock.onPong(message.t0, message.server);
       } else {
         this.error = message.message;
       }
@@ -98,6 +110,7 @@ export class RoomClient {
       this.connected = false;
       if (this.closed || socket !== this.socket) return;
       clearInterval(this.pingTimer);
+      this.clock.stop();
       if (!this.everOpened && this.retries >= MAX_ATTEMPTS_WITHOUT_OPEN) {
         this.fatal = true;
         this.error = 'No pude conectarme con el servidor. Probá de nuevo en un rato.';

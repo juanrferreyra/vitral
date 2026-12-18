@@ -27,10 +27,20 @@ cloudflared tunnel --url http://localhost:5173
 
 y se abre en los celulares la URL `https://….trycloudflare.com` que imprime.
 
+### Videos de demo
+
+Los videos no se versionan: se generan con ffmpeg (el deploy lo hace solo). Para tenerlos en local:
+
+```bash
+sudo apt install ffmpeg
+scripts/generate-videos.sh   # deja los .mp4 en apps/web/public/videos
+```
+
 ## Estructura
 
 | Carpeta | Qué hay |
 |---|---|
 | `apps/web` | La app (Vite + Svelte + Three.js): lobby, patrón, cámara del director, render deformado |
 | `apps/rooms` | Servidor de salas: Cloudflare Worker + Durable Object |
-| `packages/shared` | Geometría (homografías, proyección) y protocolo/lógica de sala, compartidos |
+| `packages/shared` | Geometría (homografías, proyección, spline, análisis del layout), reloj y protocolo/lógica de sala |
+| `scripts` | Generación de los videos de demo |
