@@ -1,0 +1,25 @@
+{
+  "name": "@vitral/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
+  },
+  "dependencies": {
+    "@vitral/shared": "workspace:*",
+    "qrcode": "^1.5.4",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/qrcode": "^1.5.5",
+    "@types/three": "^0.187.0",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
+    "vite": "^8.4.4"
+  }
+}

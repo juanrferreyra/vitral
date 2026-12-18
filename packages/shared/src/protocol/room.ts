@@ -1,0 +1,140 @@
+import {
+  MAX_DEVICES_PER_ROOM,
+  MAX_SCREEN_NUMBER,
+  PROTOCOL_VERSION,
+  type ClientMessage,
+  type DeviceState,
+  type RoomState,
+  type Viewport,
+} from './messages';
+
+export type RoomResult =
+  | { ok: true; room: RoomState }
+  | { ok: false; code: 'version' | 'full' | 'invalid' | 'forbidden'; message: string };
+
+export function createRoom(code: string, now: number): RoomState {
+  return { code, createdAt: now, updatedAt: now, phase: 'lobby', devices: [] };
+}
+
+function smallestFreeNumber(devices: DeviceState[]): number | null {
+  const used = new Set(devices.map((d) => d.number));
+  for (let n = 0; n <= MAX_SCREEN_NUMBER; n++) if (!used.has(n)) return n;
+  return null;
+}
+
+/** Si cambia el tamaño del viewport, la homografía de esa pantalla deja de valer. */
+function viewportPatch(device: DeviceState, viewport: Viewport): Partial<DeviceState> {
+  const changed = device.viewport.width !== viewport.width || device.viewport.height !== viewport.height;
+  return { viewport, ...(changed && device.calibration ? { calibration: { status: 'missing', markers: 0 } } : {}) };
+}
+
+/**
+ * Cada pestaña nueva es una identidad nueva (re-escanear el QR abre otra). Los desconectados que no son el director ni
+ * tienen una calibración vigente no aportan nada y, si se acumulan, llenan la sala y corren los números.
+ */
+function withoutGhosts(room: RoomState): RoomState {
+  const keep = (d: DeviceState) => d.connected || d.id === room.directorId || Boolean(d.calibration?.homography);
+  return { ...room, devices: room.devices.filter(keep) };
+}
+
+function updateDevice(room: RoomState, deviceId: string, patch: Partial<DeviceState>): RoomState {
+  return { ...room, devices: room.devices.map((d) => (d.id === deviceId ? { ...d, ...patch } : d)) };
+}
+
+function clearCalibration(room: RoomState): RoomState {
+  return {
+    ...room,
+    photo: undefined,
+    framing: undefined,
+    content: undefined,
+    devices: room.devices.map(({ calibration: _calibration, scanStatus: _scanStatus, ...device }) => device),
+  };
+}
+
+const DIRECTOR_ONLY = new Set<ClientMessage['type']>(['scanStatus', 'calibration', 'recalibrate', 'releaseDirector']);
+
+/** Si quien sacaba la foto se desconectó, cualquiera puede devolver la sala al lobby para no quedar trabados. */
+function directorGone(room: RoomState): boolean {
+  return !room.devices.find((d) => d.id === room.directorId)?.connected;
+}
+
+/** Aplica un mensaje de un dispositivo al estado de la sala. Es una función pura: el Durable Object solo persiste y difunde. */
+export function applyMessage(room: RoomState, deviceId: string, message: ClientMessage, now: number): RoomResult {
+  const touched = (next: RoomState): RoomResult => ({ ok: true, room: { ...next, updatedAt: now } });
+
+  if (message.type === 'hello') {
+    if (message.v !== PROTOCOL_VERSION) {
+      return { ok: false, code: 'version', message: 'Hay una versión nueva de Vitral: recargá la página.' };
+    }
+    const existing = room.devices.find((d) => d.id === deviceId);
+    if (existing) {
+      return touched(
+        updateDevice(room, deviceId, { connected: true, name: message.name, ...viewportPatch(existing, message.viewport) }),
+      );
+    }
+    room = withoutGhosts(room);
+    const number = smallestFreeNumber(room.devices);
+    if (number === null || room.devices.length >= MAX_DEVICES_PER_ROOM) {
+      return { ok: false, code: 'full', message: 'El grupo está lleno.' };
+    }
+    const device: DeviceState = {
+      id: deviceId,
+      name: message.name,
+      number,
+      connected: true,
+      ready: false,
+      viewport: message.viewport,
+    };
+    return touched({ ...room, devices: [...room.devices, device] });
+  }
+
+  if (!room.devices.some((d) => d.id === deviceId)) {
+    return { ok: false, code: 'invalid', message: 'Primero hay que unirse al grupo.' };
+  }
+  const releasingAbandoned = message.type === 'releaseDirector' && directorGone(room);
+  if (DIRECTOR_ONLY.has(message.type) && room.directorId !== deviceId && !releasingAbandoned) {
+    return { ok: false, code: 'forbidden', message: 'Solo quien saca la foto puede hacer esto.' };
+  }
+
+  switch (message.type) {
+    case 'viewport':
+      return touched(updateDevice(room, deviceId, viewportPatch(room.devices.find((d) => d.id === deviceId)!, message.viewport)));
+    case 'ready':
+      return touched(updateDevice(room, deviceId, { ready: message.ready }));
+    case 'claimDirector': {
+      const current = room.devices.find((d) => d.id === room.directorId);
+      if (current?.connected && current.id !== deviceId) {
+        return { ok: false, code: 'forbidden', message: `${current.name} ya está sacando la foto.` };
+      }
+      return touched({ ...clearCalibration(room), directorId: deviceId, phase: 'calibrating' });
+    }
+    case 'releaseDirector':
+      return touched({ ...clearCalibration(room), directorId: undefined, phase: 'lobby' });
+    case 'recalibrate':
+      return touched({ ...clearCalibration(room), phase: 'calibrating' });
+    case 'pattern':
+      return touched(updateDevice(room, deviceId, { markers: message.markers }));
+    case 'scanStatus':
+      return touched({
+        ...room,
+        devices: room.devices.map((d) => ({ ...d, scanStatus: message.statuses[d.id] ?? d.scanStatus })),
+      });
+    case 'calibration':
+      return touched({
+        ...room,
+        phase: 'showing',
+        photo: message.photo,
+        framing: message.framing,
+        content: message.content,
+        devices: room.devices.map((d) => ({
+          ...d,
+          calibration: d.id === deviceId ? undefined : (message.devices[d.id] ?? { status: 'missing', markers: 0 }),
+        })),
+      });
+  }
+}
+
+export function disconnect(room: RoomState, deviceId: string, now: number): RoomState {
+  if (!room.devices.some((d) => d.id === deviceId)) return room;
+  return { ...updateDevice(room, deviceId, { connected: false }), updatedAt: now };
+}

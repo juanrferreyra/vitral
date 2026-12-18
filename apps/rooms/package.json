@@ -1,0 +1,17 @@
+{
+  "name": "@vitral/rooms",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787 --var ALLOWED_ORIGINS:*",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@vitral/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
+}
