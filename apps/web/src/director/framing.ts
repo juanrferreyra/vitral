@@ -66,5 +66,5 @@ export function coverScreens(quads: Vec2[][], aspect: number): RotatedRect {
 export function sceneContent(id: string, quads: Vec2[][], seed: number): Extract<Content, { kind: 'scene' }> {
   const layout = analyzeLayout(quads);
   const scale = Math.sqrt(quads.reduce((s, q) => s + polygonArea(q), 0) / quads.length);
-  return { kind: 'scene', id, seed, path: layout.path, scale };
+  return { kind: 'scene', id, seed, path: layout.path, scale, screens: layout.order.map((i) => quads[i]!) };
 }

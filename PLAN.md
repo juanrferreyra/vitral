@@ -439,7 +439,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 
 ### Fase 2 — Escenas procedurales
 - Análisis de layout + spline. ✅
-- Motor de escenas + Río de luz ✅, Saltarín y Gran Premio.
+- Motor de escenas + Río de luz ✅, Saltarín ✅ y Gran Premio.
 - Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
 - Audio en un dispositivo, sincronizado.
 

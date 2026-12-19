@@ -56,6 +56,9 @@ export const framingSchema = z.object({
 });
 export type Framing = z.infer<typeof framingSchema>;
 
+/** Punto del lienzo: las pantallas quedan cerca de [0, 1]; el tope evita desbordes a infinito en las escenas. */
+const canvasPoint = z.object({ x: finite.min(-100).max(100), y: finite.min(-100).max(100) });
+
 /** Se interpola en rutas de archivos (videos/{id}.mp4): solo minúsculas, dígitos y guiones. */
 const contentId = z.string().regex(/^[a-z0-9-]{1,40}$/);
 
@@ -76,6 +79,8 @@ export const contentSchema = z.discriminatedUnion('kind', [
     path: scenePathSchema,
     /** Tamaño típico de una pantalla en el lienzo: las escenas dimensionan todo en proporción. */
     scale: z.number().positive().max(10),
+    /** Contorno de cada pantalla en el lienzo, en el orden en que las recorre el camino. */
+    screens: z.array(z.array(canvasPoint).length(4)).max(MAX_DEVICES_PER_ROOM).default([]),
   }),
 ]);
 export type Content = z.infer<typeof contentSchema>;

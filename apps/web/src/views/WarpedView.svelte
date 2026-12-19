@@ -61,7 +61,7 @@
       }
       case 'scene': {
         const scene = sceneLayer(content);
-        if (!scene) failed = 'Esta versión no conoce esa animación: recargá la página.';
+        if (!scene) failed = 'No pude armar esta animación: recargá la página o recalibrá.';
         else markReady(contentKey(content));
         return scene;
       }

@@ -17,7 +17,10 @@ export const VIDEOS: VideoPreset[] = [
   { id: 'sincro', title: 'Prueba de sincronía', aspect: 16 / 9 },
 ];
 
-export const SCENES: ScenePreset[] = [{ id: 'river', title: 'Río de luz' }];
+export const SCENES: ScenePreset[] = [
+  { id: 'river', title: 'Río de luz' },
+  { id: 'hopper', title: 'Saltarín' },
+];
 
 export function videoSrc(id: string): string {
   return `${import.meta.env.BASE_URL}videos/${id}.mp4`;
