@@ -8,7 +8,7 @@ import {
 } from '@vitral/shared/protocol';
 import { roomSocketUrl } from '../lib/config';
 import { deviceId, deviceName, deviceSecret } from '../lib/device';
-import { currentViewport } from '../lib/screen';
+import { currentViewport } from '../lib/screen.svelte';
 import { ClockSync } from './clockSync';
 
 /** 4000: otra pestaña abrió el grupo con la misma identidad (por ejemplo, "Duplicar pestaña"). */

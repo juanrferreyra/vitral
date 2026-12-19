@@ -2,7 +2,7 @@
   import QRCode from 'qrcode';
   import { colorFor } from '../lib/device';
   import { joinUrl } from '../lib/config';
-  import { prepareScreen } from '../lib/screen';
+  import { prepareScreen } from '../lib/screen.svelte';
   import type { RoomClient } from '../net/roomClient.svelte';
 
   let { client }: { client: RoomClient } = $props();

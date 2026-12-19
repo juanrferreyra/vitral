@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { prepareScreen } from '../lib/screen';
+  import { prepareScreen } from '../lib/screen.svelte';
   import type { RoomClient } from '../net/roomClient.svelte';
 
   let { client }: { client: RoomClient } = $props();

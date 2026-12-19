@@ -1,0 +1,62 @@
+import type { Viewport } from '@vitral/shared/protocol';
+
+export function currentViewport(): Viewport {
+  return { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 };
+}
+
+/** Navegadores Android viejos (Chrome < 71, Samsung Internet, Mi Browser) solo traen la API con prefijo. */
+type PrefixedDocument = Document & { webkitFullscreenElement?: Element | null; webkitFullscreenEnabled?: boolean };
+type PrefixedElement = HTMLElement & { webkitRequestFullscreen?: () => void };
+
+const root = document.documentElement as PrefixedElement;
+
+export const fullscreenSupported =
+  (typeof root.requestFullscreen === 'function' || typeof root.webkitRequestFullscreen === 'function') &&
+  (document.fullscreenEnabled ?? (document as PrefixedDocument).webkitFullscreenEnabled) !== false;
+
+function fullscreenActive(): boolean {
+  return Boolean(document.fullscreenElement ?? (document as PrefixedDocument).webkitFullscreenElement);
+}
+
+export const screenState = $state({ fullscreen: fullscreenActive() });
+
+const syncFullscreen = () => (screenState.fullscreen = fullscreenActive());
+document.addEventListener('fullscreenchange', syncFullscreen);
+document.addEventListener('webkitfullscreenchange', syncFullscreen);
+
+let wakeLock: WakeLockSentinel | null = null;
+
+async function requestWakeLock(): Promise<void> {
+  try {
+    wakeLock = (await navigator.wakeLock?.request('screen')) ?? null;
+  } catch {
+    wakeLock = null;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && wakeLock?.released) void requestWakeLock();
+});
+
+/**
+ * Se pide sin ningún `await` antes: en navegadores viejos el permiso del gesto se pierde después de la primera espera.
+ * No se espera el resultado: algunos WebViews ignoran el pedido sin resolver nunca la promesa.
+ */
+function requestFullscreen(): void {
+  if (fullscreenActive()) return;
+  try {
+    if (root.requestFullscreen) void root.requestFullscreen({ navigationUI: 'hide' }).catch(() => undefined);
+    else root.webkitRequestFullscreen?.();
+  } catch {
+    // Sin pantalla completa disponible.
+  }
+}
+
+/**
+ * Debe llamarse dentro de un toque del usuario: pantalla completa y pantalla siempre encendida. En iPhone no hay
+ * pantalla completa para páginas; funciona igual porque se calibra el viewport visible.
+ */
+export async function prepareScreen(): Promise<void> {
+  requestFullscreen();
+  await requestWakeLock();
+}
