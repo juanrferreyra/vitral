@@ -20,6 +20,7 @@ export const VIDEOS: VideoPreset[] = [
 export const SCENES: ScenePreset[] = [
   { id: 'river', title: 'Río de luz' },
   { id: 'hopper', title: 'Saltarín' },
+  { id: 'grandprix', title: 'Gran Premio' },
 ];
 
 export function videoSrc(id: string): string {

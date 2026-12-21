@@ -1,0 +1,266 @@
+import * as THREE from 'three';
+import type { Vec2 } from '@vitral/shared/geometry';
+import type { Content } from '@vitral/shared/protocol';
+import type { Layer } from '../../render/warpedRenderer';
+import { circle, material, node, polygon, rect, sceneBuilder } from '../draw';
+import { seededRandom } from '../random';
+import { buildRace, carAt, CARS, leaderLaps, raceTime } from './race';
+import { trackAt } from './track';
+
+type SceneContent = Extract<Content, { kind: 'scene' }>;
+
+const CAR_COLORS = ['#ff3b47', '#2f8cff', '#ffd23f', '#22d68a', '#b86bff'];
+const HELMETS = ['#ffffff', '#ffd23f', '#1b1d22', '#ffffff', '#ffd23f'];
+const CONFETTI = 90;
+const CONFETTI_COLORS = ['#ff3b47', '#ffd23f', '#2f8cff', '#22d68a', '#ffffff', '#ff8fab'];
+const LAMP_ON = new THREE.Color('#ff2433');
+const LAMP_OFF = new THREE.Color('#3a0d12');
+const DOT_ON = new THREE.Color('#f2f4f7');
+const DOT_OFF = new THREE.Color('#2a2d33');
+
+/** Triángulos con color por vértice, para dibujar muchos cuadraditos (pianos, cuadros) en una sola malla. */
+class ColoredQuads {
+  private positions: number[] = [];
+  private colors: number[] = [];
+  private color = new THREE.Color();
+
+  quad(corners: Vec2[], color: THREE.ColorRepresentation): void {
+    this.color.set(color);
+    for (const i of [0, 1, 2, 0, 2, 3]) {
+      this.positions.push(corners[i]!.x, corners[i]!.y, 0);
+      this.colors.push(this.color.r, this.color.g, this.color.b);
+    }
+  }
+
+  mesh(): THREE.Mesh {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
+    const paint = material('#ffffff');
+    paint.vertexColors = true;
+    return new THREE.Mesh(geometry, paint);
+  }
+}
+
+/** Auto de Fórmula visto desde arriba, con la trompa hacia +x. */
+function carModel(length: number, width: number, color: string, helmet: string): THREE.Object3D {
+  const car = node();
+  const L = length;
+  const W = width;
+  const part = (geometry: THREE.BufferGeometry, paint: string, opacity = 1) => car.add(new THREE.Mesh(geometry, material(paint, opacity)));
+  part(rect(-0.62 * L, -0.42 * W, 0.5 * L, 0.58 * W), '#000000', 0.28);
+  for (const [x0, x1] of [[-0.42, -0.2], [0.2, 0.36]] as const) {
+    for (const side of [-1, 1]) part(rect(x0 * L, side * 0.3 * W, x1 * L, side * 0.5 * W), '#15161a');
+  }
+  part(rect(-0.5 * L, -0.42 * W, -0.38 * L, 0.42 * W), '#1b1d22');
+  part(
+    polygon([
+      { x: -0.4 * L, y: 0 },
+      { x: -0.4 * L, y: -0.2 * W },
+      { x: -0.12 * L, y: -0.32 * W },
+      { x: 0.12 * L, y: -0.2 * W },
+      { x: 0.46 * L, y: -0.07 * W },
+      { x: 0.46 * L, y: 0.07 * W },
+      { x: 0.12 * L, y: 0.2 * W },
+      { x: -0.12 * L, y: 0.32 * W },
+      { x: -0.4 * L, y: 0.2 * W },
+    ]),
+    color,
+  );
+  part(rect(0.4 * L, -0.45 * W, 0.5 * L, 0.45 * W), color);
+  part(rect(0.16 * L, -0.05 * W, 0.4 * L, 0.05 * W), '#ffffff', 0.85);
+  car.add(circle(0.13 * W, helmet, -0.04 * L, 0));
+  return car;
+}
+
+/**
+ * Gran Premio: autos que corren por un circuito que pasa por todas las pantallas. La carrera se simula entera al
+ * cargar la escena, igual en cada pantalla; después cada una solo la reproduce según el reloj de la sala.
+ */
+export function grandPrixLayer(content: SceneContent): Layer | null {
+  const race = buildRace(content.path, content.scale, content.seed);
+  if (!race) return null;
+  const { track } = race;
+  const S = content.scale;
+  const random = seededRandom(content.seed ^ 0x9e3779b9);
+  const { root, add, dispose } = sceneBuilder();
+
+  const samples = Array.from({ length: track.count + 1 }, (_, i) => trackAt(track, i * track.step));
+  const offset = (p: { x: number; y: number; nx: number; ny: number }, lateral: number): Vec2 => ({ x: p.x + p.nx * lateral, y: p.y + p.ny * lateral });
+
+  const asphalt = new ColoredQuads();
+  for (let i = 0; i < track.count; i++) {
+    const [a, b] = [samples[i]!, samples[i + 1]!];
+    asphalt.quad([offset(a, -track.halfWidth), offset(b, -track.halfWidth), offset(b, track.halfWidth), offset(a, track.halfWidth)], '#3a3e46');
+  }
+  add(root, asphalt.mesh());
+
+  const kerb = track.kerbWidth;
+  const kerbs = new ColoredQuads();
+  // Cantidad par: así el último piano y el primero no quedan del mismo color en la costura del circuito.
+  const stripes = 2 * Math.max(4, Math.round(track.length / (0.07 * S)));
+  const perStripe = track.count / stripes;
+  for (let k = 0; k < stripes; k++) {
+    const [a, b] = [samples[Math.round(k * perStripe)]!, samples[Math.round((k + 1) * perStripe)]!];
+    for (const side of [-1, 1]) {
+      const edge = track.halfWidth * side;
+      const outer = (track.halfWidth + kerb) * side;
+      kerbs.quad([offset(a, edge), offset(b, edge), offset(b, outer), offset(a, outer)], k % 2 ? '#f2f4f7' : '#e0303a');
+    }
+  }
+  const dash = 0.004 * S;
+  for (let k = 0; k < stripes; k += 2) {
+    const [a, b] = [samples[Math.round(k * perStripe)]!, samples[Math.round((k + 1) * perStripe)]!];
+    for (const lane of [-0.5, 0.5]) {
+      const center = lane * race.laneGap;
+      kerbs.quad([offset(a, center - dash), offset(b, center - dash), offset(b, center + dash), offset(a, center + dash)], '#8a8f99');
+    }
+  }
+  add(root, kerbs.mesh());
+
+  const startAt = (s: number) => trackAt(track, s);
+  const checker = new ColoredQuads();
+  const cells = Math.max(4, Math.round((2 * track.halfWidth) / (0.022 * S)));
+  const cell = (2 * track.halfWidth) / cells;
+  for (let row = 0; row < 2; row++) {
+    const [a, b] = [startAt(race.startS + (row - 1) * cell), startAt(race.startS + row * cell)];
+    for (let c = 0; c < cells; c++) {
+      const [l0, l1] = [-track.halfWidth + c * cell, -track.halfWidth + (c + 1) * cell];
+      checker.quad([offset(a, l0), offset(a, l1), offset(b, l1), offset(b, l0)], (row + c) % 2 ? '#111111' : '#ffffff');
+    }
+  }
+  for (const slot of race.grid) {
+    const [a, b] = [startAt(slot.s + race.carLength * 0.55), startAt(slot.s + race.carLength * 0.55 + 0.006 * S)];
+    const [l0, l1] = [slot.lateral - race.carWidth * 0.8, slot.lateral + race.carWidth * 0.8];
+    checker.quad([offset(a, l0), offset(a, l1), offset(b, l1), offset(b, l0)], '#e6e8eb');
+  }
+  add(root, checker.mesh());
+
+  // Semáforo y contador de vueltas. Lugares posibles, en orden: junto a la largada del lado de adentro (el que tiene
+  // otro tramo de pista cerca), en el medio del circuito (el óvalo de una sola pantalla) y junto a la largada del lado
+  // de afuera, que puede quedar fuera de toda pantalla. En cada uno se achica hasta que entre sin pisar la pista.
+  const start = startAt(race.startS);
+  const startIndex = Math.round(race.startS / track.step);
+  const nearestOtherStretch = (side: number) => {
+    const probe = offset(start, side * track.halfWidth * 2);
+    let nearest = Infinity;
+    for (let i = 0; i < track.count; i++) {
+      const apart = Math.abs(i - startIndex);
+      if (Math.min(apart, track.count - apart) < track.count / 8) continue;
+      nearest = Math.min(nearest, Math.hypot(track.x[i]! - probe.x, track.y[i]! - probe.y));
+    }
+    return nearest;
+  };
+  const inner = nearestOtherStretch(-1) < nearestOtherStretch(1) ? -1 : 1;
+  const centroid = { x: track.x.reduce((sum, v) => sum + v, 0) / track.count, y: track.y.reduce((sum, v) => sum + v, 0) / track.count };
+  const besideStart = (side: number) => (size: number) => offset(start, side * (track.halfWidth + kerb + 2.3 * size));
+  const along = { x: -start.ny, y: start.nx };
+  const panelFits = (center: Vec2, size: number) => {
+    for (const u of [-5.4, -2.7, 0, 2.7, 5.4]) {
+      for (const v of [-2, 0, 2]) {
+        const corner = { x: center.x + along.x * u * size + start.nx * v * size, y: center.y + along.y * u * size + start.ny * v * size };
+        for (let i = 0; i < track.count; i++) {
+          if (Math.hypot(track.x[i]! - corner.x, track.y[i]! - corner.y) < track.halfWidth + kerb + 0.2 * size) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const sizes = [1, 0.85, 0.7, 0.6].map((k) => k * 0.022 * S);
+  const spots = [besideStart(inner), () => centroid, besideStart(-inner)];
+  const placement = spots.flatMap((spot) => sizes.map((size) => ({ center: spot(size), size }))).find(({ center, size }) => panelFits(center, size)) ?? {
+    center: besideStart(-inner)(sizes.at(-1)!),
+    size: sizes.at(-1)!,
+  };
+  const lamp = placement.size;
+  const panel = add(root, node());
+  panel.position.set(placement.center.x, placement.center.y, 0);
+  panel.rotation.z = Math.atan2(start.nx, -start.ny);
+  add(panel, new THREE.Mesh(rect(-5.4 * lamp, -2 * lamp, 5.4 * lamp, 2 * lamp), material('#15161a')));
+  const lightsCenter = (race.lightsOn.length - 1) / 2;
+  const lamps = race.lightsOn.map((_, k) => add(panel, circle(0.8 * lamp, LAMP_OFF, (k - lightsCenter) * 2 * lamp, -0.85 * lamp)));
+  const lapDots = Array.from({ length: race.laps }, (_, k) => add(panel, circle(0.35 * lamp, DOT_OFF, -1.6 * lamp + (k - (race.laps - 1) / 2) * 1.1 * lamp, 1.1 * lamp)));
+  const flag = add(panel, node());
+  flag.position.set(2.4 * lamp, 0.3 * lamp, 0);
+  const flagCell = 0.55 * lamp;
+  for (let r = 0; r < 3; r++)
+    for (let c = 0; c < 4; c++) add(flag, new THREE.Mesh(rect(c * flagCell, r * flagCell, (c + 1) * flagCell, (r + 1) * flagCell), material((r + c) % 2 ? '#111111' : '#ffffff')));
+
+  const winnerRing = add(root, new THREE.Mesh(new THREE.RingGeometry(race.carLength * 0.62, race.carLength * 0.75, 40), material('#ffd23f', 0)));
+  const cars = Array.from({ length: CARS }, (_, i) => {
+    const car = add(root, carModel(race.carLength, race.carWidth, CAR_COLORS[i]!, HELMETS[i]!));
+    const materials = car.children.map((part) => (part as THREE.Mesh).material as THREE.MeshBasicMaterial);
+    return { car, materials, opacities: materials.map((m) => m.opacity) };
+  });
+
+  const confettiPositions = new Float32Array(CONFETTI * 3);
+  const confettiColors = new Float32Array(CONFETTI * 3);
+  const confettiMotion = Array.from({ length: CONFETTI }, (_, i) => {
+    const angle = random() * Math.PI * 2;
+    const speed = (0.25 + random() * 0.6) * S;
+    new THREE.Color(CONFETTI_COLORS[i % CONFETTI_COLORS.length]!).toArray(confettiColors, i * 3);
+    return { vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, wobble: random() * Math.PI * 2 };
+  });
+  const confettiGeometry = new THREE.BufferGeometry();
+  confettiGeometry.setAttribute('position', new THREE.BufferAttribute(confettiPositions, 3));
+  confettiGeometry.setAttribute('color', new THREE.BufferAttribute(confettiColors, 3));
+  const confettiMaterial = new THREE.PointsMaterial({ size: 7, sizeAttenuation: false, vertexColors: true, transparent: true, depthTest: false, depthWrite: false });
+  const confetti = add(root, new THREE.Points(confettiGeometry, confettiMaterial));
+
+  const winner = race.podium[0];
+  const winnerTime = winner === undefined ? Infinity : race.finish[winner]!;
+
+  return {
+    object: root,
+    animated: true,
+    background: '#123a20',
+    update({ time }) {
+      const t = raceTime(race, time);
+      // Aparecen en la grilla al empezar y se desvanecen al final, antes de volver a empezar.
+      const fade = Math.min(1, t / 0.4, (race.period - t) / 0.7);
+
+      cars.forEach(({ car, materials, opacities }, i) => {
+        const pose = carAt(race, i, t);
+        car.position.set(pose.position.x, pose.position.y, 0);
+        car.rotation.z = pose.heading;
+        materials.forEach((m, k) => (m.opacity = opacities[k]! * fade));
+      });
+
+      lamps.forEach((light, k) => {
+        const on = t >= race.lightsOn[k]! && t < race.lightsOut;
+        (light.material as THREE.MeshBasicMaterial).color.copy(on ? LAMP_ON : LAMP_OFF);
+      });
+      const laps = leaderLaps(race, t);
+      const lastLap = laps >= race.laps - 1 && t > race.lightsOut;
+      lapDots.forEach((dot, k) => {
+        const done = k < laps;
+        const blink = lastLap && k === race.laps - 1 && t < winnerTime && Math.floor(t * 3) % 2 === 0;
+        (dot.material as THREE.MeshBasicMaterial).color.copy(done || blink ? DOT_ON : DOT_OFF);
+      });
+      flag.visible = lastLap;
+      flag.scale.set(1 + 0.12 * Math.sin(t * 9), 1, 1);
+      flag.rotation.z = 0.08 * Math.sin(t * 5);
+
+      const sinceWin = t - winnerTime;
+      const ringMaterial = winnerRing.material as THREE.MeshBasicMaterial;
+      if (winner !== undefined && sinceWin >= 0) {
+        const pose = carAt(race, winner, t);
+        winnerRing.position.set(pose.position.x, pose.position.y, 0);
+        winnerRing.scale.setScalar(1 + 0.12 * Math.sin(sinceWin * 8));
+        ringMaterial.opacity = 0.9 * fade;
+      } else ringMaterial.opacity = 0;
+
+      confetti.visible = sinceWin >= 0 && sinceWin < 3.5;
+      if (confetti.visible) {
+        const spread = (1 - Math.exp(-sinceWin * 1.6)) / 1.6;
+        confettiMotion.forEach((m, i) => {
+          confettiPositions[i * 3] = start.x + m.vx * spread + Math.sin(sinceWin * 6 + m.wobble) * 0.01 * S;
+          confettiPositions[i * 3 + 1] = start.y + m.vy * spread + Math.cos(sinceWin * 5 + m.wobble) * 0.01 * S;
+        });
+        confettiGeometry.attributes.position!.needsUpdate = true;
+        confettiMaterial.opacity = Math.min(1, (3.5 - sinceWin) / 1.2);
+      }
+    },
+    dispose,
+  };
+}

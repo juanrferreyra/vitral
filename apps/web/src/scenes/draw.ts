@@ -1,0 +1,61 @@
+import * as THREE from 'three';
+import type { Vec2 } from '@vitral/shared/geometry';
+
+export function material(color: THREE.ColorRepresentation, opacity = 1): THREE.MeshBasicMaterial {
+  // El lienzo tiene la y hacia abajo y la homografía puede espejar: el sentido de los triángulos no es confiable.
+  // Todo transparente: Three dibuja los opacos antes que los transparentes, y así el orden lo decide solo renderOrder.
+  return new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+}
+
+export function polygon(points: Vec2[]): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flatMap((p) => [p.x, p.y, 0]), 3));
+  const index: number[] = [];
+  for (let i = 1; i < points.length - 1; i++) index.push(0, i, i + 1);
+  geometry.setIndex(index);
+  return geometry;
+}
+
+export function rect(x0: number, y0: number, x1: number, y1: number): THREE.BufferGeometry {
+  return polygon([{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }]);
+}
+
+/**
+ * Contenedor sin efecto en el orden de dibujo. Three ordena primero por el renderOrder del THREE.Group más cercano:
+ * con grupos, lo de adentro de cada uno se dibujaría en bloque y el renderOrder global no mandaría.
+ */
+export const node = () => new THREE.Object3D();
+
+export function circle(radius: number, color: THREE.ColorRepresentation, x = 0, y = 0, opacity = 1): THREE.Mesh {
+  const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 28), material(color, opacity));
+  mesh.position.set(x, y, 0);
+  return mesh;
+}
+
+/**
+ * Raíz de una escena con un `add` que numera el orden de dibujo: con depthTest apagado, lo que se agrega después se
+ * dibuja encima. Junta geometrías y materiales para liberarlos juntos.
+ */
+export function sceneBuilder() {
+  const root = node();
+  const disposables: { dispose(): void }[] = [];
+  let order = 0;
+  const add = <T extends THREE.Object3D>(parent: THREE.Object3D, object: T): T => {
+    parent.add(object);
+    object.traverse((child) => {
+      child.renderOrder = order++;
+      const mesh = child as THREE.Mesh;
+      if (mesh.geometry) disposables.push(mesh.geometry);
+      if (mesh.material) disposables.push(mesh.material as THREE.Material);
+    });
+    return object;
+  };
+  return { root, add, dispose: () => disposables.forEach((d) => d.dispose()) };
+}

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Vec2 } from '@vitral/shared/geometry';
 import type { Content } from '@vitral/shared/protocol';
 import type { Layer } from '../../render/warpedRenderer';
+import { circle, material, node, polygon, sceneBuilder } from '../draw';
 import { seededRandom } from '../random';
 import { SPRING_DEPTH, SPRING_HALF_WIDTH, buildScript, goalFacing, lastLanding, poseAt, springCompression } from './script';
 
@@ -10,46 +11,12 @@ type SceneContent = Extract<Content, { kind: 'scene' }>;
 const DUST = 6;
 const STARS = 260;
 
-function material(color: THREE.ColorRepresentation, opacity = 1) {
-  // El lienzo tiene la y hacia abajo y la homografía puede espejar: el sentido de los triángulos no es confiable.
-  // Todo transparente: Three dibuja los opacos antes que los transparentes, y así el orden lo decide solo renderOrder.
-  return new THREE.MeshBasicMaterial({
-    color,
-    transparent: true,
-    opacity,
-    side: THREE.DoubleSide,
-    depthTest: false,
-    depthWrite: false,
-  });
-}
-
-function polygon(points: Vec2[]): THREE.BufferGeometry {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flatMap((p) => [p.x, p.y, 0]), 3));
-  const index: number[] = [];
-  for (let i = 1; i < points.length - 1; i++) index.push(0, i, i + 1);
-  geometry.setIndex(index);
-  return geometry;
-}
-
 /** Rectángulo de `a` a `b` con espesor hacia +y del lienzo (o sea, "hacia abajo"). */
 function slab(a: Vec2, b: Vec2, thickness: number): THREE.BufferGeometry {
   const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
   let n = { x: -(b.y - a.y) / length, y: (b.x - a.x) / length };
   if (n.y < 0) n = { x: -n.x, y: -n.y };
   return polygon([a, b, { x: b.x + n.x * thickness, y: b.y + n.y * thickness }, { x: a.x + n.x * thickness, y: a.y + n.y * thickness }]);
-}
-
-/**
- * Contenedor sin efecto en el orden de dibujo. Three ordena primero por el renderOrder del THREE.Group más cercano:
- * con grupos, lo de adentro de cada uno se dibujaría en bloque y el renderOrder global no mandaría.
- */
-const node = () => new THREE.Object3D();
-
-function circle(radius: number, color: THREE.ColorRepresentation, x = 0, y = 0, opacity = 1): THREE.Mesh {
-  const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 28), material(color, opacity));
-  mesh.position.set(x, y, 0);
-  return mesh;
 }
 
 /**
@@ -62,20 +29,7 @@ export function hopperLayer(content: SceneContent): Layer | null {
   const script = buildScript({ screens: content.screens, closed: content.path.closed, scale: content.scale });
   const S = script.size;
   const random = seededRandom(content.seed);
-  const root = node();
-  const disposables: { dispose(): void }[] = [];
-  // Con depthTest apagado, lo que se agrega después se dibuja encima (ver `node`).
-  let order = 0;
-  const add = <T extends THREE.Object3D>(parent: THREE.Object3D, object: T): T => {
-    parent.add(object);
-    object.traverse((node) => {
-      node.renderOrder = order++;
-      const mesh = node as THREE.Mesh;
-      if (mesh.geometry) disposables.push(mesh.geometry);
-      if (mesh.material) disposables.push(mesh.material as THREE.Material);
-    });
-    return object;
-  };
+  const { root, add, dispose } = sceneBuilder();
 
   // Cielo: estrellas repartidas sobre todo el recorrido (las que caen entre pantallas simplemente no se ven).
   const all = content.screens.flat();
@@ -188,8 +142,6 @@ export function hopperLayer(content: SceneContent): Layer | null {
         (puff.material as THREE.MeshBasicMaterial).opacity = 0.8 * (1 - life);
       });
     },
-    dispose() {
-      disposables.forEach((d) => d.dispose());
-    },
+    dispose,
   };
 }

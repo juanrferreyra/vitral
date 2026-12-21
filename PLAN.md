@@ -332,7 +332,7 @@ Objetivo: si alguien mueve un dispositivo durante la reproducción, que la anima
 **Estrategia combinada (de más barata a más cara):**
 
 1. **Detectar el movimiento en el propio dispositivo** con `DeviceMotionEvent`, usando el acelerómetro y el giroscopio. En iOS hace falta `DeviceMotionEvent.requestPermission()` dentro de un gesto (el toque de "Estoy listo") y HTTPS. Umbral de aceleración/rotación → evento `moviendo`; reposo durante ~400 ms → evento `quieto`.
-2. **Predicción inmediata**: con el giroscopio se integra la rotación alrededor del eje perpendicular a la pantalla y se aplica una corrección aproximada a `H_i` mientras se mueve. Si está muy movido, el dispositivo baja la opacidad (fade) para no mostrar basura.
+2. **Predicción inmediata**: con el giroscopio se integra la rotación alrededor del eje perpendicular a la pantalla y se aplica una corrección aproximada a `H_i` mientras se mueve. Si está muy movido, el dispositivo baja la opacidad (fade) para no mostrar basura. Los sensores no alcanzan solos: el giroscopio no sabe alrededor de qué punto se giró, y un desplazamiento sobre la mesa no se puede medir (integrar dos veces el acelerómetro acumula centímetros de error en menos de un segundo). Por eso siempre termina en el paso 3.
 3. **Re-detección dirigida**: al quedar quieto, el dispositivo **muestra su patrón por ~150-250 ms** (un "flash" que se puede disimular con un efecto de glitch o de destello en la escena). La cámara del director, que sigue activa y sabe **qué ID buscar y cuándo**, lo detecta y recalcula `H_i`. La nueva matriz se difunde y la escena sigue.
 4. **Alternativa sin flash: marcadores permanentes**. Las escenas tienen un "marco" estético con marcadores chicos en las esquinas (un look sci-fi / HUD). El director los rastrea en continuo. Es más robusto pero condiciona la estética.
 5. Si cambia la **forma** del layout (por ejemplo, de fila a círculo), las escenas que dependen del camino recalculan el guion "desde el instante actual" con una transición suave.
@@ -439,7 +439,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 
 ### Fase 2 — Escenas procedurales
 - Análisis de layout + spline. ✅
-- Motor de escenas + Río de luz ✅, Saltarín ✅ y Gran Premio.
+- Motor de escenas + Río de luz ✅, Saltarín ✅ y Gran Premio ✅.
 - Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
 - Audio en un dispositivo, sincronizado.
 
