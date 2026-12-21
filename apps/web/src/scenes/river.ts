@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { samplePath } from '@vitral/shared/geometry';
 import type { Content } from '@vitral/shared/protocol';
 import type { Layer } from '../render/warpedRenderer';
+import { cometsAt } from './comets';
 import { seededRandom } from './random';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
@@ -9,6 +10,9 @@ type SceneContent = Extract<Content, { kind: 'scene' }>;
 const PATH_SAMPLES = 512;
 const PARTICLES = 1100;
 const TRAIL = 3;
+/** Puntos de la estela de cada cometa y cuántos cometas puede haber a la vez en el cielo. */
+const COMET_TAIL = 32;
+const COMET_SLOTS = 3;
 
 const HSV = /* glsl */ `
   vec3 hsv2rgb(vec3 c) {
@@ -78,6 +82,32 @@ const particleFragment = /* glsl */ `
     float glow = exp(-dot(d, d) * 16.0);
     float core = exp(-dot(d, d) * 90.0);
     gl_FragColor = vec4((vColor * glow + core) * vAlpha, 1.0);
+  }
+`;
+
+const cometVertex = /* glsl */ `
+  uniform vec2 uPixels;
+  uniform float uWidth;
+  attribute float aSize;
+  attribute float aGlow;
+  varying float vGlow;
+  void main() {
+    vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 side = projectionMatrix * modelViewMatrix * vec4(position.xy + vec2(uWidth * aSize, 0.0), 0.0, 1.0);
+    vec2 pixels = (side.xy / side.w - clip.xy / clip.w) * 0.5 * uPixels;
+    gl_PointSize = aGlow > 0.0 ? clamp(length(pixels) * 2.0, 1.0, 128.0) : 0.0;
+    gl_Position = clip;
+    vGlow = aGlow;
+  }
+`;
+
+const cometFragment = /* glsl */ `
+  varying float vGlow;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float glow = exp(-dot(d, d) * 14.0);
+    float core = exp(-dot(d, d) * 70.0);
+    gl_FragColor = vec4((vec3(0.55, 0.8, 1.0) * glow + vec3(core)) * vGlow, 1.0);
   }
 `;
 
@@ -194,9 +224,53 @@ export function riverLayer(content: SceneContent): Layer {
     ...additive,
   });
 
+  // Cometas: una cabeza brillante con estela que cruza el río de vez en cuando, más rápido que la corriente.
+  const cometOptions = { seed: content.seed, closed: content.path.closed, length: path.length, scale: content.scale };
+  const cometPoints = COMET_SLOTS * (COMET_TAIL + 1);
+  const cometPositions = new Float32Array(cometPoints * 3);
+  const cometGlow = new Float32Array(cometPoints);
+  const cometSize = Float32Array.from({ length: cometPoints }, (_, i) => 1.1 * (1 - (i % (COMET_TAIL + 1)) / (COMET_TAIL + 2)) ** 1.5);
+  const cometGeometry = new THREE.BufferGeometry();
+  cometGeometry.setAttribute('position', new THREE.BufferAttribute(cometPositions, 3));
+  cometGeometry.setAttribute('aSize', new THREE.BufferAttribute(cometSize, 1));
+  cometGeometry.setAttribute('aGlow', new THREE.BufferAttribute(cometGlow, 1));
+  const cometMaterial = new THREE.ShaderMaterial({ uniforms, vertexShader: cometVertex, fragmentShader: cometFragment, ...additive });
+  const tailStep = (content.scale * 0.03) / path.length;
+  /** Punto del camino en la fracción `u`, o null si se sale de las puntas de un camino abierto. */
+  const pointAt = (u: number) => {
+    if (!content.path.closed && (u < 0 || u > 1)) return null;
+    const f = (content.path.closed ? u - Math.floor(u) : u) * (content.path.closed ? PATH_SAMPLES : PATH_SAMPLES - 1);
+    const i0 = Math.floor(f);
+    const a = path.points[i0 % PATH_SAMPLES]!;
+    const b = path.points[content.path.closed ? (i0 + 1) % PATH_SAMPLES : Math.min(i0 + 1, PATH_SAMPLES - 1)]!;
+    return { x: a.x + (b.x - a.x) * (f - i0), y: a.y + (b.y - a.y) * (f - i0) };
+  };
+  /** En un camino abierto aparecen y se apagan en las puntas, como el río. */
+  const endsFade = (u: number) => (content.path.closed ? 1 : Math.min(1, u / 0.05, (1 - u) / 0.05));
+  const placeComets = (time: number) => {
+    cometGlow.fill(0);
+    cometsAt(time, cometOptions)
+      .slice(-COMET_SLOTS)
+      .forEach((comet, slot) => {
+        for (let k = 0; k <= COMET_TAIL; k++) {
+          const u = comet.u - k * tailStep;
+          const p = pointAt(u);
+          if (!p) continue;
+          const index = slot * (COMET_TAIL + 1) + k;
+          cometPositions.set([p.x, p.y, 0], index * 3);
+          cometGlow[index] = endsFade(u) * (1 - k / (COMET_TAIL + 1)) ** 1.3;
+        }
+      });
+    cometGeometry.attributes.position!.needsUpdate = true;
+    cometGeometry.attributes.aGlow!.needsUpdate = true;
+  };
+
   const group = new THREE.Group();
   group.add(new THREE.Mesh(bed, bedMaterial));
   group.add(new THREE.Points(particles, particleMaterial));
+  const comets = new THREE.Points(cometGeometry, cometMaterial);
+  comets.frustumCulled = false;
+  group.add(comets);
 
   return {
     object: group,
@@ -205,9 +279,15 @@ export function riverLayer(content: SceneContent): Layer {
     update({ time, pixelWidth, pixelHeight }) {
       uniforms.uTime.value = Math.max(0, time);
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
+      placeComets(time);
+    },
+    audio: {
+      movers: (time) => cometsAt(time, cometOptions).map((comet) => ({ id: comet.id, kind: 'comet', at: pointAt(comet.u) })),
     },
     dispose() {
       particles.dispose();
+      cometGeometry.dispose();
+      cometMaterial.dispose();
       bed.dispose();
       particleMaterial.dispose();
       bedMaterial.dispose();

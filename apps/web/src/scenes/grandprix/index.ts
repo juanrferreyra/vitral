@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Vec2 } from '@vitral/shared/geometry';
 import type { Content } from '@vitral/shared/protocol';
+import { periodicEvents, type SoundEvent } from '../../audio/cues';
 import type { Layer } from '../../render/warpedRenderer';
 import { circle, material, node, polygon, rect, sceneBuilder } from '../draw';
 import { seededRandom } from '../random';
@@ -73,6 +74,15 @@ function carModel(length: number, width: number, color: string, helmet: string):
   return car;
 }
 
+/** Si el punto cae dentro de un contorno convexo (en cualquier sentido de giro). */
+function insideQuad(quad: Vec2[], p: Vec2): boolean {
+  const sides = quad.map((a, i) => {
+    const b = quad[(i + 1) % quad.length]!;
+    return Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+  });
+  return sides.every((side) => side >= 0) || sides.every((side) => side <= 0);
+}
+
 /**
  * Gran Premio: autos que corren por un circuito que pasa por todas las pantallas. La carrera se simula entera al
  * cargar la escena, igual en cada pantalla; después cada una solo la reproduce según el reloj de la sala.
@@ -82,6 +92,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   if (!race) return null;
   const { track } = race;
   const S = content.scale;
+  const onScreen = (p: Vec2) => (content.screens ?? []).some((quad) => insideQuad(quad, p));
   const random = seededRandom(content.seed ^ 0x9e3779b9);
   const { root, add, dispose } = sceneBuilder();
 
@@ -168,10 +179,15 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   };
   const sizes = [1, 0.85, 0.7, 0.6].map((k) => k * 0.022 * S);
   const spots = [besideStart(inner), () => centroid, besideStart(-inner)];
-  const placement = spots.flatMap((spot) => sizes.map((size) => ({ center: spot(size), size }))).find(({ center, size }) => panelFits(center, size)) ?? {
-    center: besideStart(-inner)(sizes.at(-1)!),
-    size: sizes.at(-1)!,
-  };
+  const candidates = spots.flatMap((spot) => sizes.map((size) => ({ center: spot(size), size }))).filter(({ center, size }) => panelFits(center, size));
+  const panelCorners = (center: Vec2, size: number) =>
+    [-1, 1].flatMap((u) => [-1, 1].map((v) => ({ x: center.x + (along.x * 5.4 * u + start.nx * 2 * v) * size, y: center.y + (along.y * 5.4 * u + start.ny * 2 * v) * size })));
+  const wholeOnScreen = (center: Vec2, size: number) =>
+    (content.screens ?? []).some((quad) => panelCorners(center, size).every((corner) => insideQuad(quad, corner)));
+  // Mejor donde se ve entero: el centro del circuito puede caer en el hueco entre pantallas.
+  const placement = candidates.find(({ center, size }) => wholeOnScreen(center, size)) ??
+    candidates.find(({ center }) => onScreen(center)) ??
+    candidates[0] ?? { center: besideStart(-inner)(sizes.at(-1)!), size: sizes.at(-1)! };
   const lamp = placement.size;
   const panel = add(root, node());
   panel.position.set(placement.center.x, placement.center.y, 0);
@@ -210,10 +226,30 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   const winner = race.podium[0];
   const winnerTime = winner === undefined ? Infinity : race.finish[winner]!;
 
+  // Las luces suenan donde está el semáforo (o en la grilla, si quedó fuera de las pantallas) y la llegada en la meta;
+  // cada auto, al entrar a una pantalla.
+  const lightsAt = onScreen(placement.center) ? placement.center : start;
+  const sounds: SoundEvent[] = [
+    ...race.lightsOn.map((time): SoundEvent => ({ kind: 'light', time, at: lightsAt })),
+    { kind: 'go', time: race.lightsOut, at: lightsAt },
+    ...(Number.isFinite(winnerTime) ? [{ kind: 'finish' as const, time: winnerTime, at: start }] : []),
+  ];
+
   return {
     object: root,
     animated: true,
     background: '#123a20',
+    audio: {
+      events: (from, to) => periodicEvents(sounds, race.period, from, to),
+      movers(time) {
+        const t = raceTime(race, time);
+        return Array.from({ length: CARS }, (_, i) => ({
+          id: `car${i}`,
+          kind: 'car' as const,
+          at: t > race.lightsOut && t < race.finish[i]! ? carAt(race, i, t).position : null,
+        }));
+      },
+    },
     update({ time }) {
       const t = raceTime(race, time);
       // Aparecen en la grilla al empezar y se desvanecen al final, antes de volver a empezar.

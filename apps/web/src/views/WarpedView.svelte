@@ -2,6 +2,8 @@
   import { onMount, untrack } from 'svelte';
   import { rotateScreen, toMat3, type RotatedRect } from '@vitral/shared/geometry';
   import { contentKey, playbackPosition, type Content } from '@vitral/shared/protocol';
+  import { SoundDirector } from '../audio/cues';
+  import { playCues, unlockAudio } from '../audio/synth';
   import { videoSrc } from '../content/catalog';
   import { colorFor } from '../lib/device';
   import { rememberMotion, rememberedMotion } from '../motion/memory';
@@ -53,11 +55,16 @@
   let homographyFrame = 0;
   let appliedAngle = 0;
 
+  /** Qué sonidos de la escena caen en esta pantalla (ver SoundDirector). */
+  let sound: SoundDirector | null = null;
+
   function applyHomography() {
     homographyFrame = 0;
     if (!renderer || !homography) return;
     appliedAngle = tracker.current.angle;
-    renderer.setHomography(appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography);
+    const screen = appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography;
+    renderer.setHomography(screen);
+    sound?.setScreen(screen);
   }
 
   function report(force = false) {
@@ -147,6 +154,13 @@
     renderer.setClock(position, () => {
       const playback = client.room?.playback;
       video?.sync(position(), playback?.playing ?? false);
+      // Si el sonido falla, se apaga: nunca puede frenar el dibujo.
+      try {
+        if (sound) playCues(sound.tick(position()));
+      } catch (error) {
+        sound = null;
+        console.warn('Sonido apagado:', error);
+      }
     });
     return () => {
       stopMotion();
@@ -168,6 +182,8 @@
       video = null;
       layer = buildLayer(content, room.framing ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 });
       renderer!.setLayer(layer);
+      sound = layer?.audio ? new SoundDirector(layer.audio) : null;
+      applyHomography();
     });
   });
 
@@ -210,6 +226,8 @@
 </script>
 
 <svelte:window
+  onpointerup={unlockAudio}
+  onclick={unlockAudio}
   onresize={() => {
     width = window.innerWidth;
     height = window.innerHeight;

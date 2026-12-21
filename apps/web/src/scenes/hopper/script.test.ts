@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
-import { buildScript, lastLanding, platformEdge, poseAt, type HopperScript, type Segment } from './script';
+import { buildScript, lastLanding, platformEdge, poseAt, scriptSounds, type HopperScript, type Segment } from './script';
 
 function screenAt(x: number, y: number, width = 0.2, height = 0.12): Vec2[] {
   return [
@@ -109,5 +109,36 @@ describe('guion del Saltarín', () => {
 
     expect(afterWrap.at).toEqual(beforeWrap.at);
     expect(afterWrap.since).toBeCloseTo(beforeWrap.since + 0.02);
+  });
+});
+
+describe('sonidos del Saltarín', () => {
+  const row = [screenAt(0.05, 0.4), screenAt(0.35, 0.42), screenAt(0.65, 0.4)];
+
+  it('suena cada salto según su tipo, cada aterrizaje y el festejo en la meta', () => {
+    const script = buildScript({ screens: row, closed: false, scale: 0.15 });
+    const sounds = scriptSounds(script);
+    const jumps = script.segments.filter((segment) => segment.kind === 'jump');
+    const expectedJumpSounds = jumps.map((jump) => ({ hop: 'hop', long: 'longJump', spring: 'spring' })[jump.style]);
+
+    expect(sounds.filter((sound) => sound.kind !== 'land' && sound.kind !== 'goal').map((sound) => sound.kind)).toEqual(expectedJumpSounds);
+    expect(sounds.filter((sound) => sound.kind === 'land')).toHaveLength(jumps.length);
+    expect(sounds.filter((sound) => sound.kind === 'goal')).toHaveLength(1);
+    expect(expectedJumpSounds).toContain('spring');
+  });
+
+  it('ubica cada sonido donde está el personaje en ese momento', () => {
+    const script = buildScript({ screens: row, closed: false, scale: 0.15 });
+    for (const sound of scriptSounds(script)) {
+      const feet = poseAt(script, sound.time + 1e-6).position;
+      expect(Math.hypot(feet.x - sound.at.x, feet.y - sound.at.y)).toBeLessThan(script.size * 0.35);
+    }
+  });
+
+  it('no tiene meta ni festejo en un camino cerrado', () => {
+    const ring = [screenAt(0.1, 0.1), screenAt(0.5, 0.1), screenAt(0.5, 0.5), screenAt(0.1, 0.5)];
+    const script = buildScript({ screens: ring, closed: true, scale: 0.15 });
+
+    expect(scriptSounds(script).some((sound) => sound.kind === 'goal')).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { canvasToClipMatrix, type Mat3 } from '@vitral/shared/geometry';
+import type { SceneAudio } from '../audio/cues';
 
 export interface FrameContext {
   /** Segundos de reproducción según el reloj de la sala. */
@@ -16,6 +17,8 @@ export interface Layer {
   animated: boolean;
   background?: THREE.ColorRepresentation;
   update?(frame: FrameContext): void;
+  /** Sonidos de la escena (ver SoundDirector). */
+  audio?: SceneAudio;
   dispose(): void;
 }
 

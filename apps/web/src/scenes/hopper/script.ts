@@ -1,4 +1,5 @@
 import type { Vec2 } from '@vitral/shared/geometry';
+import type { SoundEvent, SoundKind } from '../../audio/cues';
 
 /** Plataforma de una pantalla: el personaje entra por `entry` y sale por `exit`. */
 export interface Platform {
@@ -317,6 +318,24 @@ export function lastLanding(script: HopperScript, t: number): { at: Vec2; since:
     if (segment.kind === 'jump') return null;
   }
   return null;
+}
+
+const JUMP_SOUNDS: Record<JumpStyle, SoundKind> = { hop: 'hop', long: 'longJump', spring: 'spring' };
+
+/** Sonidos de una vuelta del guion: cada salto según su tipo, cada aterrizaje y el festejo en la meta. */
+export function scriptSounds(script: HopperScript): SoundEvent[] {
+  return script.segments.flatMap((segment): SoundEvent[] => {
+    switch (segment.kind) {
+      case 'jump':
+        return [{ kind: JUMP_SOUNDS[segment.style], time: segment.start, at: segment.from }];
+      case 'land':
+        return [{ kind: 'land', time: segment.start, at: segment.at }];
+      case 'celebrate':
+        return [{ kind: 'goal', time: segment.start, at: segment.at }];
+      default:
+        return [];
+    }
+  });
 }
 
 /** Hacia dónde flamea la bandera: hacia donde venía corriendo. */

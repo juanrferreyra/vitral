@@ -441,7 +441,8 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Análisis de layout + spline. ✅
 - Motor de escenas + Río de luz ✅, Saltarín ✅ y Gran Premio ✅.
 - Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
-- Audio sincronizado y "posicional": cada escena calcula sus eventos (saltos, resorte, cometas, largada, adelantamientos) y suena el dispositivo donde ocurren, con sonidos sintetizados con Web Audio. El sonido se habilita con el toque de "Estoy listo".
+- Audio sincronizado y "posicional": cada escena calcula sus eventos (saltos, resorte, cometas, largada, autos que pasan, llegada) y suena el dispositivo donde ocurren, con sonidos sintetizados con Web Audio. El sonido se habilita con el toque de "Estoy listo". ✅
+- Control de volumen o silencio desde el director.
 
 ### Fase 3 — Pulido "wow"
 - PWA (pantalla completa en iPhone), animaciones de UI, sonidos.

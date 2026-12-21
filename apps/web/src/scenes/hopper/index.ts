@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { Vec2 } from '@vitral/shared/geometry';
 import type { Content } from '@vitral/shared/protocol';
+import { periodicEvents } from '../../audio/cues';
 import type { Layer } from '../../render/warpedRenderer';
 import { circle, material, node, polygon, sceneBuilder } from '../draw';
 import { seededRandom } from '../random';
-import { SPRING_DEPTH, SPRING_HALF_WIDTH, buildScript, goalFacing, lastLanding, poseAt, springCompression } from './script';
+import { SPRING_DEPTH, SPRING_HALF_WIDTH, buildScript, goalFacing, lastLanding, poseAt, scriptSounds, springCompression } from './script';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
 
@@ -103,10 +104,14 @@ export function hopperLayer(content: SceneContent): Layer | null {
     add(eyes, circle(0.05 * S, '#1a1a2e', (x + 0.03) * S, 0));
   }
 
+  const sounds = scriptSounds(script);
+
   return {
     object: root,
     animated: true,
     background: '#0b1026',
+    // Antes de arrancar el personaje espera quieto en t = 0: no suena nada.
+    audio: { events: (from, to) => periodicEvents(sounds, script.period, Math.max(0, from), Math.max(0, to)) },
     update({ time }) {
       const t = Math.max(0, time);
       const pose = poseAt(script, t);
