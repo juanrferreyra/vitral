@@ -443,6 +443,9 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
 - Audio sincronizado y "posicional": cada escena calcula sus eventos (saltos, resorte, cometas, largada, autos que pasan, llegada) y suena el dispositivo donde ocurren, con sonidos sintetizados con Web Audio. El sonido se habilita con el toque de "Estoy listo". ✅
 - Control de volumen o silencio desde el director.
+- Gran Premio como carrera de verdad: pilotos con personalidad (velocidad en recta, agarre en curva, frenada, agresividad, desgaste), trazada ideal, rebufo, ataques y defensas, errores (irse largo, trompos) con humo y huellas, luces de freno y tabla de posiciones con vuelta más rápida en el semáforo. ✅
+- Gran Premio: entorno (tribunas, boxes, grava), ruedas que giran y circuitos con chicanas.
+- Saltarín: personaje animado, fondos con paralaje por mundo y obstáculos nuevos (portales entre pantallas, cañón, tirolesa, plataformas móviles, monedas).
 
 ### Fase 3 — Pulido "wow"
 - PWA (pantalla completa en iPhone), animaciones de UI, sonidos.

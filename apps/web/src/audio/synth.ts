@@ -133,6 +133,11 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number) => void> = {
   goal(v, when) {
     v.notes('triangle', when, [NOTE(3), NOTE(7), NOTE(10), NOTE(15)], 0.1, 0.5, 0.18);
   },
+  /** Gomas que chirrían: un silbido agudo y áspero que tiembla y se apaga. */
+  skid(v, when) {
+    v.hiss(when, 0.7, 'bandpass', [[0, 2400], [0.3, 3100], [0.65, 1900]], 9, v.envelope(when, 0.4, 0.02, 0.65));
+    v.tone('sawtooth', when, 0.6, [[0, 1150], [0.25, 1350], [0.55, 900]], v.envelope(when, 0.025, 0.02, 0.55));
+  },
   light(v, when) {
     v.tone('sine', when, 0.25, [[0, 660]], v.envelope(when, 0.3, 0.005, 0.22));
   },

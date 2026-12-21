@@ -5,22 +5,54 @@ import { buildTrack, trackAt, type Track } from './track';
 export const CARS = 5;
 const DT = 1 / 60;
 /** Medidas y dinámica en unidades de `scale` (y de `scale` por segundo). */
-const CAR_LENGTH = 0.1;
-const CAR_WIDTH = 0.045;
-const LANE_GAP = 0.06;
-const TOP_SPEED = 1.2;
-const CORNER_RADIUS_AT_TOP = 0.45;
-const ACCELERATION = 0.8;
+const CAR_LENGTH = 0.065;
+const CAR_WIDTH = 0.03;
+const GRID_COLUMN = 0.045;
+const TOP_SPEED = 1.1;
+const CORNER_RADIUS_AT_TOP = 1;
+const ACCELERATION = 0.9;
 const BRAKING = 2.5;
-const LANE_SPEED = 0.2;
+const LATERAL_SPEED = 0.4;
+const LATERAL_ACCELERATION = 3;
+/** Ventaja máxima del rebufo en recta, y lo que se pierde en curva por el aire sucio del de adelante. */
+const SLIPSTREAM = 0.08;
+const DIRTY_AIR = 0.02;
+/** Cuánto de la velocidad ganada en el rebufo se pierde por segundo después de salir de él. */
+const TOW_FADE = 0.03;
+/** Cuánto levanta el pie quien va a la par, apenas detrás y sin ser más rápido: alguien tiene que ceder. */
+const YIELD = 0.02;
+/** Lo que se pierde en una curva por cada ancho de pista fuera de la trazada. */
+const OFF_LINE = 0.16;
 /** Duración buscada de la carrera: define cuántas vueltas se dan. */
-const RACE_SECONDS = 22;
-const MAX_LAPS = 6;
-const SECTORS = 4;
+const RACE_SECONDS = 32;
+const MAX_LAPS = 8;
 const LIGHT_STEP = 0.5;
 const LIGHTS = 5;
 const COOL_DOWN = 6;
 const MAX_SECONDS = 240;
+/** Probabilidad de equivocarse en cada curva para un piloto medio, sin nadie cerca. */
+const ERROR_CHANCE = 0.035;
+const WIDE_SECONDS = 1.5;
+const SPIN_SECONDS = 1.8;
+
+/** Cómo maneja cada piloto: factores alrededor de 1 y la agresividad entre 0 y 1. */
+export interface Driver {
+  top: number;
+  grip: number;
+  braking: number;
+  acceleration: number;
+  aggression: number;
+  /** Agarre en curva que pierde hasta el final de la carrera por el desgaste de las gomas. */
+  wear: number;
+}
+
+/** Un error: irse largo en una curva (por el piano y el pasto) o hacer un trompo. */
+export interface Incident {
+  car: number;
+  kind: 'wide' | 'spin';
+  start: number;
+  end: number;
+}
 
 export interface Race {
   track: Track;
@@ -31,14 +63,19 @@ export interface Race {
   /** Segundo en que se encienden las luces rojas (una cada LIGHT_STEP) y en que se apagan todas (largada). */
   lightsOn: number[];
   lightsOut: number;
-  /** Grilla de largada: distancia y carril de cada puesto. */
-  grid: { s: number; lane: number; lateral: number }[];
+  /** Grilla de largada: distancia y desplazamiento lateral de cada puesto. */
+  grid: { s: number; lateral: number }[];
+  drivers: Driver[];
+  /** Trazada ideal: desplazamiento lateral en cada muestra del circuito. */
+  line: Float64Array;
+  incidents: Incident[];
+  /** Cada vez que alguien marcó la vuelta más rápida de la carrera hasta ese momento. */
+  fastestLaps: { car: number; time: number; lapTime: number }[];
   finish: number[];
   /** Autos en orden de llegada. */
   podium: number[];
   carLength: number;
   carWidth: number;
-  laneGap: number;
   /** Recorrido de cada auto (distancia acumulada y desplazamiento lateral) muestreado cada DT. */
   s: Float64Array[];
   lateral: Float64Array[];
@@ -49,11 +86,16 @@ export interface CarPose {
   heading: number;
   /** Vueltas completas desde la largada (negativo en la grilla). */
   lap: number;
+  braking: boolean;
 }
+
+/** Satura sin funciones trascendentes: 0 en 0, tiende a ±1. */
+const saturate = (x: number) => x / (1 + Math.abs(x));
+const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
 
 /**
  * Velocidad máxima en cada punto del circuito: lo que permite la curva, y antes de cada curva lo que permite frenar
- * a tiempo. Es la "línea de velocidad" que siguen los autos más rápidos.
+ * a tiempo.
  */
 function speedProfile(track: Track, top: number, lateralGrip: number, braking: number): Float64Array {
   const profile = Float64Array.from(track.curvature, (k) => (k > 0 ? Math.min(top, Math.sqrt(lateralGrip / k)) : top));
@@ -66,6 +108,45 @@ function speedProfile(track: Track, top: number, lateralGrip: number, braking: n
   return profile;
 }
 
+/** Promedio móvil circular, para suavizar la trazada. */
+function smooth(values: Float64Array, radius: number): Float64Array {
+  const n = values.length;
+  return Float64Array.from(values, (_, i) => {
+    let sum = 0;
+    for (let k = -radius; k <= radius; k++) sum += values[(((i + k) % n) + n) % n]!;
+    return sum / (2 * radius + 1);
+  });
+}
+
+/**
+ * Trazada ideal: abierta antes de cada curva, pegada al vértice en el medio y abierta a la salida. `corner` es
+ * cuánto dobla cada tramo, entre 0 (recta) y casi 1.
+ */
+function racingLine(track: Track, width: number): { line: Float64Array; corner: Float64Array } {
+  const reach = 3 * track.halfWidth;
+  const bend = Float64Array.from(track.turn, (k) => saturate(k * reach));
+  const n = track.count;
+  const setup = Math.max(1, Math.round((4 * track.halfWidth) / track.step));
+  const raw = Float64Array.from(bend, (b, i) => b - (0.75 * (bend[(i - setup + n) % n]! + bend[(i + setup) % n]!)) / 2);
+  const radius = Math.max(1, Math.round(setup / 2));
+  const line = smooth(smooth(raw, radius), radius).map((v) => clamp(2.2 * v, 1) * width);
+  return { line, corner: Float64Array.from(bend, Math.abs) };
+}
+
+function makeDriver(random: () => number): Driver {
+  const top = 0.95 + random() * 0.08;
+  const aggression = random();
+  return {
+    top,
+    // Rápido en recta o rápido en curva: cada uno es fuerte en un tramo distinto.
+    grip: 1.04 - (top - 0.95) * 0.9 - random() * 0.05,
+    braking: 0.85 + random() * 0.3,
+    acceleration: 0.92 + random() * 0.16,
+    aggression,
+    wear: 0.02 + aggression * 0.04,
+  };
+}
+
 /**
  * Simula la carrera completa de antemano a paso fijo. Depende solo del camino, la escala y la semilla, y usa
  * operaciones exactas (ver track.ts): todas las pantallas obtienen la misma carrera, auto por auto.
@@ -75,78 +156,174 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
   if (!track) return null;
   const random = seededRandom(seed);
   const L = track.length;
+  const n = track.count;
   const carLength = CAR_LENGTH * scale;
   const carWidth = CAR_WIDTH * scale;
-  const laneGap = LANE_GAP * scale;
   const top = TOP_SPEED * scale;
-  const profile = speedProfile(track, top, (top * top) / (CORNER_RADIUS_AT_TOP * scale), BRAKING * scale);
-  const laps = Math.max(1, Math.min(MAX_LAPS, Math.round((RACE_SECONDS * top * 0.85) / L)));
-  const startS = Math.min(L * 0.25, carLength * 2.8);
+  const lateralGrip = (top * top) / (CORNER_RADIUS_AT_TOP * scale);
+  const laps = Math.max(1, Math.min(MAX_LAPS, Math.round((RACE_SECONDS * top * 0.8) / L)));
+  const startS = Math.min(L * 0.25, carLength * 4.5);
+  const roadLimit = track.halfWidth - carWidth * 0.6;
+  const grassLimit = track.halfWidth + track.kerbWidth + carWidth * 0.3;
+  const { line, corner } = racingLine(track, roadLimit);
 
   const lightsOn = Array.from({ length: LIGHTS }, (_, k) => 0.6 + k * LIGHT_STEP);
   const lightsOut = lightsOn.at(-1)! + 0.6 + random() * 0.6;
 
-  // Clasificación: orden de la grilla al azar, filas de a tres un poco escalonadas para que entre en la recta.
+  // Clasificación al azar; grilla de a dos, escalonada como en la Fórmula 1.
   const qualifying = Array.from({ length: CARS }, (_, i) => i);
   for (let i = CARS - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
     [qualifying[i], qualifying[j]] = [qualifying[j]!, qualifying[i]!];
   }
-  const grid = qualifying.map((_, slot) => {
-    const [row, column] = [Math.floor(slot / 3), slot % 3];
-    return { s: startS - carLength * (0.8 + row * 1.5 + column * 0.25), lane: column - 1, lateral: (column - 1) * laneGap };
-  });
+  const grid = qualifying.map((_, slot) => ({
+    s: startS - carLength * (0.8 + slot * 0.95),
+    lateral: (slot % 2 ? -1 : 1) * GRID_COLUMN * scale,
+  }));
 
-  const pace = Array.from({ length: CARS }, () => 1 - random() * 0.05);
-  const form = Array.from({ length: CARS }, () => Array.from({ length: (laps + 1) * SECTORS }, () => 1 - random() * 0.035));
+  const drivers = Array.from({ length: CARS }, () => makeDriver(random));
   const reaction = Array.from({ length: CARS }, () => 0.05 + random() * 0.25);
+  const profiles = drivers.map((d) => speedProfile(track, top * d.top, lateralGrip * d.grip * d.grip, BRAKING * scale * d.braking));
+  const neutral = speedProfile(track, top, lateralGrip, BRAKING * scale);
+
+  // Curvas donde alguien se puede equivocar: el punto de frenada antes de cada vértice lento.
+  const corners: { trigger: number; outside: number }[] = [];
+  const span = Math.max(2, Math.round((3 * track.halfWidth) / track.step));
+  for (let i = 0; i < n; i++) {
+    const v = neutral[i]!;
+    if (v > 0.82 * top) continue;
+    let lowest = true;
+    for (let k = -span; k <= span && lowest; k++) {
+      const other = neutral[(i + k + n) % n]!;
+      lowest = k === 0 || other > v || (other === v && k > 0);
+    }
+    if (!lowest) continue;
+    const brakingDistance = (top * top - v * v) / (2 * BRAKING * scale);
+    corners.push({ trigger: i * track.step - brakingDistance - carLength, outside: track.turn[i]! > 0 ? -1 : 1 });
+  }
 
   const S = new Float64Array(CARS);
   const Y = new Float64Array(CARS);
   const V = new Float64Array(CARS);
-  const lane = new Int8Array(CARS);
+  const VY = new Float64Array(CARS);
+  const want = new Float64Array(CARS);
+  const carried = new Float64Array(CARS);
+  const attack = new Int8Array(CARS).fill(-1);
+  const attackSide = new Int8Array(CARS);
+  const attackSince = new Float64Array(CARS);
+  const calmUntil = new Float64Array(CARS);
+  const defendY = new Float64Array(CARS);
+  const defendUntil = new Float64Array(CARS);
+  const nextDefence = new Float64Array(CARS);
+  const incidents: Incident[] = [];
+  const current: ((Incident & { side: number }) | null)[] = Array.from({ length: CARS }, () => null);
+  // En pasos enteros: restar tiempos en coma flotante haría que dos vueltas iguales se desempataran por redondeo.
+  const lapStartStep = Array.from({ length: CARS }, () => -1);
+  let bestLapSteps = Infinity;
+  const fastestLaps: Race['fastestLaps'] = [];
   qualifying.forEach((car, slot) => {
     S[car] = grid[slot]!.s;
     Y[car] = grid[slot]!.lateral;
-    lane[car] = grid[slot]!.lane;
   });
   const finish = Array.from({ length: CARS }, () => Infinity);
   const podium: number[] = [];
 
   const wrap = (d: number) => d - L * Math.round(d / L);
-  const profileAt = (s: number) => {
+  const sampled = (values: Float64Array, s: number) => {
     const f = (s - L * Math.floor(s / L)) / track.step;
-    const i0 = Math.min(track.count - 1, Math.floor(f));
-    const a = profile[i0]!;
-    return a + (profile[(i0 + 1) % track.count]! - a) * (f - i0);
+    const i0 = Math.min(n - 1, Math.floor(f));
+    const a = values[i0]!;
+    return a + (values[(i0 + 1) % n]! - a) * (f - i0);
   };
-  const formAt = (car: number, s: number) => {
-    const sector = Math.floor(((s - startS) / L) * SECTORS);
-    return form[car]![Math.max(0, Math.min(form[car]!.length - 1, sector))]!;
-  };
-  const overlapping = (a: number, b: number) => Math.abs(a - b) < carWidth * 1.15;
-  const nearestAhead = (car: number, s: number, y: number, positions: Float64Array, laterals: Float64Array) => {
+  // Quien va adelante es quien está a menos de 1,05 anchos de costado, y quien va a la par queda a 1,12 o más: así
+  // nunca se confunde uno con otro (ver el test de autos encimados).
+  const sideGap = carWidth * 1.12;
+  const nearestAhead = (car: number, s: number, y: number, positions: Float64Array, laterals: Float64Array, width = 1.05) => {
     let ahead = -1;
     let gap = Infinity;
     for (let j = 0; j < CARS; j++) {
-      if (j === car || !overlapping(laterals[j]!, y)) continue;
+      if (j === car || Math.abs(laterals[j]! - y) >= carWidth * width) continue;
       const d = wrap(positions[j]! - s);
       if (d > 0 && d < gap) [ahead, gap] = [j, d];
     }
     return { ahead, gap };
   };
-  const laneFree = (car: number, target: number) => {
-    for (let k = 0; k < CARS; k++) {
-      if (k === car) continue;
-      const d = wrap(S[k]! - S[car]!);
-      if (d > -carLength * 1.5 && d < carLength * 2.5 && (overlapping(Y[k]!, target * laneGap) || lane[k] === target)) return false;
-    }
-    return true;
-  };
 
   const samples: { s: number[]; lateral: number[] }[] = Array.from({ length: CARS }, () => ({ s: [], lateral: [] }));
   const record = () => samples.forEach((sample, car) => (sample.s.push(S[car]!), sample.lateral.push(Y[car]!)));
   record();
+
+  /** Hacia dónde quiere ir de costado: la trazada, o atacar, defenderse o salirse tras un error. */
+  const lateralTarget = (car: number, t: number): number => {
+    const s = S[car]!;
+    const y = Y[car]!;
+    const oops = current[car];
+    if (oops) return oops.kind === 'wide' ? oops.side * (track.halfWidth + track.kerbWidth * 0.6) : y;
+    if (finish[car]! < Infinity) return sampled(line, s);
+
+    // Un hueco para pasar: dentro de la pista y sin otro auto ahí, ni a la par ni un poco más adelante.
+    const opening = (rival: number, side: number): number | null => {
+      const wanted = Y[rival]! + side * carWidth * 1.3;
+      if (Math.abs(wanted) > roadLimit) return null;
+      for (let other = 0; other < CARS; other++) {
+        if (other === car || other === rival) continue;
+        const lead = wrap(S[other]! - s);
+        if (lead > -carLength * 1.2 && lead < carLength * 3 && Math.abs(Y[other]! - wanted) < sideGap) return null;
+      }
+      return wanted;
+    };
+
+    const rival = attack[car]!;
+    if (rival >= 0) {
+      const gap = wrap(S[rival]! - s);
+      if (gap < -carLength * 1.3) attack[car] = -1;
+      else if (gap > carLength * 5 || t - attackSince[car]! > 5) {
+        attack[car] = -1;
+        calmUntil[car] = t + 2;
+      } else if (gap <= carLength) {
+        // Ya a la par: se sostiene la línea, aunque el lugar se achique.
+        return clamp(Y[rival]! + attackSide[car]! * carWidth * 1.3, roadLimit);
+      } else {
+        const here = opening(rival, attackSide[car]!);
+        if (here !== null) return here;
+        const there = opening(rival, -attackSide[car]!);
+        if (there !== null) {
+          attackSide[car] = -attackSide[car]!;
+          return there;
+        }
+        attack[car] = -1;
+        calmUntil[car] = t + 0.5;
+      }
+    }
+
+    const { ahead, gap } = nearestAhead(car, s, y, S, Y, 1.6);
+    if (ahead >= 0 && gap < carLength * 2.5 && t >= calmUntil[car]! && V[car]! > top * 0.3 && want[car]! > V[ahead]! * 1.01) {
+      // Por adentro de la curva que viene, o por donde haya más lugar si es recta.
+      const coming = sampled(track.turn, s + carLength * 8) * 3 * track.halfWidth;
+      const preferred = Math.abs(coming) > 0.3 ? (coming > 0 ? 1 : -1) : Y[ahead]! > 0 ? -1 : 1;
+      for (const side of [preferred, -preferred]) {
+        const wanted = opening(ahead, side);
+        if (wanted === null) continue;
+        attack[car] = ahead;
+        attackSide[car] = side;
+        attackSince[car] = t;
+        return wanted;
+      }
+    }
+
+    if (defendUntil[car]! > t) return defendY[car]!;
+    for (let attacker = 0; attacker < CARS; attacker++) {
+      if (attack[attacker] !== car || t < nextDefence[car]! || drivers[car]!.aggression < 0.45) continue;
+      const behind = wrap(s - S[attacker]!);
+      // Se cierra la puerta solo antes de que el otro se ponga a la par: después sería chocarlo.
+      if (behind < carLength * 0.7 || behind > carLength * 2.5) continue;
+      defendY[car] = clamp(y + attackSide[attacker]! * carWidth, roadLimit);
+      defendUntil[car] = t + 1.2;
+      nextDefence[car] = t + 5;
+      return defendY[car]!;
+    }
+    return sampled(line, s);
+  };
 
   let end = MAX_SECONDS;
   for (let step = 1; step * DT <= end; step++) {
@@ -154,49 +331,116 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
     const prevS = S.slice();
     const prevY = Y.slice();
     const prevV = V.slice();
+
     for (let car = 0; car < CARS; car++) {
       const s = prevS[car]!;
       const y = prevY[car]!;
-      const finished = finish[car]! < Infinity;
-      let desired = t < lightsOut + reaction[car]! ? 0 : profileAt(s) * pace[car]! * formAt(car, s);
-      if (finished) desired = Math.min(desired, top * 0.45);
-
-      const { ahead, gap } = nearestAhead(car, s, y, prevS, prevY);
-      if (ahead >= 0 && !finished && gap < carLength * 4) desired *= 1.04;
-      if (ahead >= 0 && gap < carLength * 1.8 && prevV[ahead]! < desired) {
-        const settled = Math.abs(y - lane[car]! * laneGap) < 1e-9;
-        if (settled && !finished) {
-          const first = car % 2 ? 1 : -1;
-          for (const target of [lane[car]! + first, lane[car]! - first]) {
-            if (target >= -1 && target <= 1 && laneFree(car, target)) {
-              lane[car] = target;
-              break;
-            }
+      const v = prevV[car]!;
+      const driver = drivers[car]!;
+      const oops = current[car];
+      let desired = 0;
+      if (t >= lightsOut + reaction[car]!) {
+        const bend = sampled(corner, s);
+        const progress = Math.max(0, Math.min(1, (s - startS) / (laps * L)));
+        desired = sampled(profiles[car]!, s) * (1 - driver.wear * progress * bend);
+        desired *= 1 - (OFF_LINE * Math.abs(y - sampled(line, s)) * bend) / (2 * track.halfWidth);
+        const tow = nearestAhead(car, s, y, prevS, prevY, 0.9);
+        const towing = tow.ahead >= 0 && tow.gap > carLength * 1.05 && tow.gap < carLength * 5;
+        // La velocidad ganada detrás de otro se conserva un rato: es la que permite completar el adelantamiento.
+        if (bend < 0.25) {
+          const boost = towing ? SLIPSTREAM * (1 - tow.gap / (carLength * 5)) : 0;
+          carried[car] = Math.max(boost, carried[car]! - TOW_FADE * DT);
+          desired *= 1 + carried[car]!;
+        } else {
+          carried[car] = 0;
+          if (towing && tow.gap < carLength * 2.5) desired *= 1 - DIRTY_AIR;
+        }
+        const pushing = attack[car]! >= 0 && t - attackSince[car]! < 3;
+        for (let other = 0; other < CARS && !pushing; other++) {
+          const lead = wrap(prevS[other]! - s);
+          if (other !== car && lead > 0 && lead < carLength * 1.03 && desired < prevV[other]! * 1.01) {
+            desired *= 1 - YIELD;
+            break;
           }
         }
-        desired = Math.min(desired, Math.max(0, prevV[ahead]! + (gap - carLength * 1.15) * 2));
+        if (oops?.kind === 'wide') desired = Math.min(desired, 0.7 * sampled(profiles[car]!, s));
+        if (oops?.kind === 'spin') desired = t - oops.start < SPIN_SECONDS * 0.6 ? 0 : top * 0.3;
+        if (finish[car]! < Infinity) desired = Math.min(desired, top * 0.45);
       }
+      want[car] = desired;
 
-      const v = prevV[car]!;
-      V[car] = desired > v ? Math.min(desired, v + ACCELERATION * scale * DT) : Math.max(desired, v - BRAKING * scale * DT);
+      const { ahead, gap } = nearestAhead(car, s, y, prevS, prevY);
+      if (ahead >= 0 && gap < carLength * 2.5) desired = Math.min(desired, Math.max(0, prevV[ahead]! + (gap - carLength * 1.15) * 2.5));
+
+      const accelerate = ACCELERATION * scale * driver.acceleration * (1 - (0.5 * v) / top);
+      const brake = BRAKING * scale * driver.braking * (oops?.kind === 'spin' ? 1.5 : 1);
+      V[car] = desired > v ? Math.min(desired, v + accelerate * DT) : Math.max(desired, v - brake * DT);
       S[car] = s + V[car]! * DT;
-      const target = lane[car]! * laneGap;
-      const move = LANE_SPEED * scale * DT;
-      Y[car] = Math.abs(target - y) <= move ? target : y + (target > y ? move : -move);
     }
 
-    // Nunca dos autos encimados: si uno alcanzó al de adelante en su carril, queda pegado detrás.
-    for (let pass = 0; pass < 2; pass++) {
+    // Nunca dos autos encimados: si uno alcanzó al de adelante en su línea, queda pegado detrás.
+    for (let pass = 0; pass < 3; pass++) {
       for (let car = 0; car < CARS; car++) {
         const { ahead, gap } = nearestAhead(car, S[car]!, Y[car]!, S, Y);
         if (ahead >= 0 && gap < carLength * 1.02) {
-          S[car] = S[car]! - (carLength * 1.02 - gap);
+          S[car] = Math.max(prevS[car]!, S[car]! - (carLength * 1.02 - gap));
           V[car] = Math.min(V[car]!, V[ahead]!);
         }
       }
     }
 
     for (let car = 0; car < CARS; car++) {
+      const y = Y[car]!;
+      const oops = current[car];
+      const target = lateralTarget(car, t);
+      // De costado se mueve como mucho a un tercio de lo que avanza: un auto no se desliza de lado.
+      const maxSpeed = Math.min(LATERAL_SPEED * scale, V[car]! * 0.35) * (oops ? 1.3 : 1);
+      const desiredVY = clamp((target - y) * 4, maxSpeed);
+      VY[car] = VY[car]! + clamp(desiredVY - VY[car]!, LATERAL_ACCELERATION * scale * DT);
+      const bound = Math.max(oops?.kind === 'wide' ? grassLimit : roadLimit, Math.abs(y));
+      let next = clamp(y + VY[car]! * DT, bound);
+      // De costado no se acerca a quien tiene a la par: como mucho queda a sideGap, o donde estaba si ya estaba cerca.
+      for (let other = 0; other < CARS; other++) {
+        if (other === car || Math.abs(wrap(S[other]! - S[car]!)) >= carLength * 1.03) continue;
+        const theirs = Y[other]!;
+        next = theirs >= y ? Math.min(next, Math.max(theirs - sideGap, y)) : Math.max(next, Math.min(theirs + sideGap, y));
+      }
+      VY[car] = (next - y) / DT;
+      Y[car] = next;
+    }
+
+    for (let car = 0; car < CARS; car++) {
+      const oops = current[car];
+      if (oops && t >= oops.end) current[car] = null;
+      if (current[car] || finish[car]! < Infinity || t < lightsOut + 2) continue;
+      for (const bend of corners) {
+        if (Math.floor((prevS[car]! - bend.trigger) / L) === Math.floor((S[car]! - bend.trigger) / L)) continue;
+        let pressure = 0;
+        for (let other = 0; other < CARS; other++) {
+          const behind = wrap(S[car]! - S[other]!);
+          if (other !== car && behind > -carLength && behind < carLength * 1.5) pressure = 1;
+        }
+        if (random() >= ERROR_CHANCE * (0.4 + drivers[car]!.aggression) * (1 + pressure)) continue;
+        const kind = random() < 0.22 ? 'spin' : 'wide';
+        const mistake: Incident = { car, kind, start: t, end: t + (kind === 'spin' ? SPIN_SECONDS : WIDE_SECONDS) };
+        incidents.push(mistake);
+        current[car] = { ...mistake, side: bend.outside };
+        attack[car] = -1;
+        break;
+      }
+    }
+
+    for (let car = 0; car < CARS; car++) {
+      const lap = Math.floor((S[car]! - startS) / L);
+      if (lap !== Math.floor((prevS[car]! - startS) / L) && lap >= 1) {
+        // La primera vuelta arranca parado: no cuenta para la vuelta más rápida.
+        const lapSteps = lapStartStep[car]! < 0 ? Infinity : step - lapStartStep[car]!;
+        if (lapSteps < bestLapSteps) {
+          bestLapSteps = lapSteps;
+          fastestLaps.push({ car, time: t, lapTime: lapSteps * DT });
+        }
+        lapStartStep[car] = step;
+      }
       if (finish[car] === Infinity && S[car]! - startS >= laps * L) {
         finish[car] = t;
         podium.push(car);
@@ -214,11 +458,14 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
     lightsOn,
     lightsOut,
     grid,
+    drivers,
+    line,
+    incidents,
+    fastestLaps,
     finish,
     podium,
     carLength,
     carWidth,
-    laneGap,
     s: samples.map((sample) => Float64Array.from(sample.s)),
     lateral: samples.map((sample) => Float64Array.from(sample.lateral)),
   };
@@ -250,11 +497,23 @@ export function carAt(race: Race, car: number, t: number): CarPose {
   const now = sampleAt(race, car, t);
   const soon = sampleAt(race, car, t + DT);
   const position = placeOnTrack(race, now.s, now.lateral);
-  const ahead = soon.s - now.s > 1e-9 ? placeOnTrack(race, soon.s, soon.lateral) : placeOnTrack(race, now.s + race.carLength * 0.1, now.lateral);
+  const speedNow = soon.s - now.s;
+  const speedSoon = sampleAt(race, car, t + 6 * DT).s - sampleAt(race, car, t + 5 * DT).s;
+  // La trompa sigue la pista, girada según cuánto se corre de costado, sin pasar de lo que dobla un auto de verdad.
+  const along = trackAt(race.track, now.s);
+  // La normal es el avance girado en sentido horario: correrse hacia ella resta ángulo.
+  const drift = speedNow > 1e-9 ? Math.atan2(soon.lateral - now.lateral, speedNow) : 0;
+  let heading = Math.atan2(along.nx, -along.ny) - Math.max(-0.3, Math.min(0.3, drift));
+  const spin = race.incidents.find((incident) => incident.car === car && incident.kind === 'spin' && t >= incident.start && t < incident.end);
+  if (spin) {
+    const progress = (t - spin.start) / (spin.end - spin.start);
+    heading += 2 * Math.PI * (1 - (1 - progress) * (1 - progress));
+  }
   return {
     position,
-    heading: Math.atan2(ahead.y - position.y, ahead.x - position.x),
+    heading,
     lap: Math.floor((now.s - race.startS) / race.track.length),
+    braking: speedNow > 0 && speedSoon < speedNow * 0.995,
   };
 }
 
@@ -263,4 +522,22 @@ export function leaderLaps(race: Race, t: number): number {
   let best = -Infinity;
   for (let car = 0; car < CARS; car++) best = Math.max(best, sampleAt(race, car, t).s);
   return Math.max(0, Math.floor((best - race.startS) / race.track.length));
+}
+
+/** Autos en orden de carrera en el tiempo `t`: primero los que ya llegaron, por orden de llegada. */
+export function standings(race: Race, t: number): number[] {
+  const distance = Array.from({ length: CARS }, (_, car) => sampleAt(race, car, t).s);
+  const arrival = (car: number) => (race.finish[car]! <= t ? race.finish[car]! : Infinity);
+  return Array.from({ length: CARS }, (_, car) => car).sort((a, b) => {
+    const [arrivedA, arrivedB] = [arrival(a), arrival(b)];
+    if (arrivedA !== arrivedB) return arrivedA < arrivedB ? -1 : 1;
+    return distance[b]! - distance[a]!;
+  });
+}
+
+/** Quién tiene la vuelta más rápida en el tiempo `t`, o null si todavía nadie completó una vuelta lanzada. */
+export function fastestLapAt(race: Race, t: number): number | null {
+  let holder: number | null = null;
+  for (const record of race.fastestLaps) if (record.time <= t) holder = record.car;
+  return holder;
 }

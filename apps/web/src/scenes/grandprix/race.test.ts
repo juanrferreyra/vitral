@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeLayout, type Vec2 } from '@vitral/shared/geometry';
-import { buildRace, carAt, CARS, leaderLaps, raceTime, type Race } from './race';
+import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, raceTime, standings, type Race } from './race';
 import { trackAt } from './track';
 
 const SCALE = 0.15;
 /** Resultado de una carrera fija: si cambia, cambió la simulación o el circuito (a propósito o no). */
-const GOLDEN = { podium: [1, 4, 3, 2, 0], period: 34.31666666666666, checksum: 88882.25829584026 };
+const GOLDEN = { podium: [3, 0, 2, 4, 1], period: 38.63333333333333, checksum: 99555.28151294246 };
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -69,14 +69,18 @@ describe('Gran Premio', () => {
     }
   });
 
-  it('keeps every car inside the road and moving forward', () => {
+  it('keeps every car moving forward and on the road unless it just went wide', () => {
     for (const screens of Object.values(layouts)) {
       for (const seed of [3, 8]) {
         const race = raceFor(screens, seed);
         for (let car = 0; car < CARS; car++) {
+          const wentWide = race.incidents.filter((incident) => incident.car === car && incident.kind === 'wide');
           for (let i = 1; i < race.s[car]!.length; i++) {
+            const time = i / 60;
+            const reach = Math.abs(race.lateral[car]![i]!) + race.carWidth / 2;
             expect(race.s[car]![i]!).toBeGreaterThanOrEqual(race.s[car]![i - 1]!);
-            expect(Math.abs(race.lateral[car]![i]!) + race.carWidth / 2).toBeLessThan(race.track.halfWidth);
+            expect(reach).toBeLessThan(race.track.halfWidth + race.track.kerbWidth + race.carWidth);
+            if (reach > race.track.halfWidth) expect(wentWide.some((incident) => time >= incident.start && time < incident.end + 3)).toBe(true);
           }
         }
       }
@@ -146,5 +150,101 @@ describe('Gran Premio', () => {
   it('gives up on screens stacked on the same spot', () => {
     const sameSpot = [screenAt(0.3, 0.3), screenAt(0.3, 0.3)];
     expect(buildRace(analyzeLayout(sameSpot).path, SCALE, 1)).toBeNull();
+  });
+
+  it('en un círculo la trazada va siempre más cerca del centro que el eje de la pista', () => {
+    const circleCenter = { x: 0.5, y: 0.5 };
+    const roundPath = { points: Array.from({ length: 12 }, (_, k) => ({ x: 0.5 + 0.3 * Math.cos((k / 12) * 2 * Math.PI), y: 0.5 + 0.3 * Math.sin((k / 12) * 2 * Math.PI) })), closed: true };
+    const race = buildRace(roundPath, SCALE, 1)!;
+    const { track } = race;
+    for (let i = 0; i < track.count; i += 64) {
+      const onLine = { x: track.x[i]! + track.nx[i]! * race.line[i]!, y: track.y[i]! + track.ny[i]! * race.line[i]! };
+      const fromCenter = (p: Vec2) => Math.hypot(p.x - circleCenter.x, p.y - circleCenter.y);
+      expect(fromCenter(onLine)).toBeLessThan(fromCenter({ x: track.x[i]!, y: track.y[i]! }));
+    }
+  });
+
+  it('frena para las curvas y acelera en las rectas', () => {
+    const race = raceFor(layouts.row, 4);
+    const speeds = race.s[0]!.slice(1).map((s, i) => (s - race.s[0]![i]!) * 60);
+    const racing = speeds.slice(Math.ceil((race.lightsOut + 3) * 60), Math.floor(race.finish[0]! * 60));
+    const fastest = Math.max(...racing);
+    const slowest = Math.min(...racing);
+
+    expect(slowest).toBeLessThan(fastest * 0.7);
+  });
+
+  it('tiene pilotos distintos: unos más rápidos en recta y otros en curva', () => {
+    const race = raceFor(layouts.row, 4);
+    const tops = race.drivers.map((driver) => driver.top);
+    const grips = race.drivers.map((driver) => driver.grip);
+    const fastestOnStraights = tops.indexOf(Math.max(...tops));
+
+    expect(Math.max(...tops) - Math.min(...tops)).toBeGreaterThan(0.02);
+    expect(grips[fastestOnStraights]).toBeLessThan(Math.max(...grips));
+  });
+
+  it('adelanta en plena carrera, no solo en la largada', () => {
+    let overtakes = 0;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const race = raceFor(layouts.row, seed);
+      let settled = standings(race, race.lightsOut + 6).join();
+      for (let time = race.lightsOut + 6; time < race.finish[race.podium[0]!]!; time += 1) {
+        const now = standings(race, time).join();
+        const stillAfterASecond = standings(race, time + 1).join();
+        if (now !== settled && now === stillAfterASecond) {
+          overtakes++;
+          settled = now;
+        }
+      }
+    }
+
+    expect(overtakes).toBeGreaterThan(8);
+  });
+
+  it('a veces alguien se va largo o hace un trompo y pierde tiempo', () => {
+    const incidents = [1, 2, 3, 4, 5].flatMap((seed) => {
+      const race = raceFor(layouts.zigzag, seed);
+      return race.incidents.map((incident) => ({ race, incident }));
+    });
+    const spin = incidents.find(({ incident }) => incident.kind === 'spin');
+
+    expect(incidents.some(({ incident }) => incident.kind === 'wide')).toBe(true);
+    expect(spin).toBeDefined();
+    const { race, incident } = spin!;
+    const middle = Math.round(((incident.start + incident.end) / 2) * 60);
+    const speedInSpin = (race.s[incident.car]![middle + 1]! - race.s[incident.car]![middle]!) * 60;
+    expect(speedInSpin).toBeLessThan(race.carLength * 6);
+  });
+
+  it('ordena la tabla por llegada y la vuelta más rápida es de quien la marcó', () => {
+    const race = raceFor(layouts.pair, 3);
+    const lastArrival = Math.max(...race.finish.filter(Number.isFinite));
+    const record = race.fastestLaps.at(-1)!;
+
+    expect(standings(race, lastArrival)).toEqual(race.podium);
+    expect(fastestLapAt(race, race.lightsOut)).toBeNull();
+    expect(fastestLapAt(race, record.time)).toBe(record.car);
+    expect(race.fastestLaps.map((lap) => lap.lapTime)).toEqual([...race.fastestLaps.map((lap) => lap.lapTime)].sort((a, b) => b - a));
+  });
+
+  it('la vuelta más rápida coincide con las vueltas recorridas y un empate no le quita el récord a quien la marcó primero', () => {
+    for (const [screens, seed] of [[layouts.pair, 1], [layouts.single, 7], [layouts.row, 3]] as const) {
+      const race = raceFor(screens, seed);
+      const lapOf = (distance: number) => Math.floor((distance - race.startS) / race.track.length);
+      const completedLaps = race.s.flatMap((distances, car) => {
+        const crossings: number[] = [];
+        for (let step = 1; step < distances.length; step++) {
+          if (lapOf(distances[step]!) >= 1 && lapOf(distances[step]!) !== lapOf(distances[step - 1]!)) crossings.push(step);
+        }
+        return crossings.slice(1).map((step, k) => ({ car, step, lapSteps: step - crossings[k]! }));
+      });
+      const bestLapSteps = Math.min(...completedLaps.map((lap) => lap.lapSteps));
+      const firstToSetIt = completedLaps.filter((lap) => lap.lapSteps === bestLapSteps).sort((earlier, later) => earlier.step - later.step)[0]!;
+      const record = race.fastestLaps.at(-1)!;
+
+      expect(record.car).toBe(firstToSetIt.car);
+      expect(record.lapTime).toBeCloseTo(bestLapSteps / 60, 9);
+    }
   });
 });

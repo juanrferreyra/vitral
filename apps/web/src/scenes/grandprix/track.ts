@@ -18,11 +18,13 @@ const MAX_SMOOTHING_PASSES = 6;
 export interface Track {
   x: Float64Array;
   y: Float64Array;
-  /** Normal unitaria de cada muestra (a la izquierda del avance). */
+  /** Normal unitaria de cada muestra: el avance girado en sentido horario (a la izquierda con el eje y hacia abajo). */
   nx: Float64Array;
   ny: Float64Array;
   /** Curvatura sin signo, suavizada (1 / radio). */
   curvature: Float64Array;
+  /** Curvatura con signo, suavizada: positiva si el centro de la curva queda del lado de la normal. */
+  turn: Float64Array;
   count: number;
   length: number;
   step: number;
@@ -89,7 +91,7 @@ function resample(dense: Vec2[], closed: boolean, count: number): Vec2[] {
   return result;
 }
 
-/** Normal unitaria (a la izquierda del avance) por diferencia central. */
+/** Normal unitaria (el avance girado en sentido horario) por diferencia central. */
 function normalsOf(points: Vec2[], closed: boolean): Vec2[] {
   const n = points.length;
   return points.map((_, i) => {
@@ -175,18 +177,26 @@ export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: num
 
   const normals = normalsOf(points, true);
   const at = (i: number) => ((i % count) + count) % count;
+  // La normal es el avance girado en sentido horario: un giro antihorario (producto cruz positivo) tiene el centro del
+  // lado opuesto a la normal.
   const raw = points.map((b, i) => {
     const [a, c] = [points[at(i - 4)]!, points[at(i + 4)]!];
     const sides = distance(a, b) * distance(b, c) * distance(a, c);
-    const cross = Math.abs((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x));
-    return sides > 0 ? (2 * cross) / sides : 0;
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    return sides > 0 ? (-2 * cross) / sides : 0;
   });
   const curvature = new Float64Array(count);
+  const turn = new Float64Array(count);
   const smoothing = 8;
   for (let i = 0; i < count; i++) {
     let sum = 0;
-    for (let k = -smoothing; k <= smoothing; k++) sum += raw[at(i + k)]!;
+    let signed = 0;
+    for (let k = -smoothing; k <= smoothing; k++) {
+      sum += Math.abs(raw[at(i + k)]!);
+      signed += raw[at(i + k)]!;
+    }
     curvature[i] = sum / (2 * smoothing + 1);
+    turn[i] = signed / (2 * smoothing + 1);
   }
 
   return {
@@ -195,6 +205,7 @@ export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: num
     nx: Float64Array.from(normals, (n) => n.x),
     ny: Float64Array.from(normals, (n) => n.y),
     curvature,
+    turn,
     count,
     length,
     step: length / count,
