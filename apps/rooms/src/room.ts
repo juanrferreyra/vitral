@@ -135,7 +135,9 @@ export class Room extends DurableObject<Env> {
       await this.ctx.storage.put(SECRETS_KEY, this.secrets);
     }
 
-    await this.save(result.room);
+    // El movimiento llega seguido y no vale la pena escribirlo en disco: si se pierde, la pantalla lo vuelve a mandar.
+    if (message.type === 'motion') this.room = result.room;
+    else await this.save(result.room);
     this.broadcast();
   }
 

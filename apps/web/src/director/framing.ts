@@ -4,11 +4,10 @@ import {
   coverRect,
   polygonArea,
   screenQuad,
-  toMat3,
   type RotatedRect,
   type Vec2,
 } from '@vitral/shared/geometry';
-import type { Content, RoomState } from '@vitral/shared/protocol';
+import { screenHomography, type Content, type RoomState } from '@vitral/shared/protocol';
 
 const MIN_SIZE = 0.01;
 
@@ -52,9 +51,12 @@ export function rotateAround(f: RotatedRect, anchor: Vec2, angle: number): Rotat
   return pinch(f, anchor, { x: anchor.x + 1, y: anchor.y }, anchor, { x: anchor.x + Math.cos(angle), y: anchor.y + Math.sin(angle) });
 }
 
-/** Contornos de las pantallas calibradas, en coordenadas del lienzo. */
+/** Contornos de las pantallas calibradas (con lo que giraron después), en coordenadas del lienzo. */
 export function calibratedQuads(room: RoomState): Vec2[][] {
-  return room.devices.filter((d) => d.calibration?.homography).map((d) => screenQuad(toMat3(d.calibration!.homography!)));
+  return room.devices.flatMap((d) => {
+    const homography = screenHomography(d);
+    return homography ? [screenQuad(homography)] : [];
+  });
 }
 
 /** Encuadre inicial: el contenido cubre todas las pantallas, sin rotar. */

@@ -1,4 +1,4 @@
-import { invert, project, projectW, scale, type Mat3, type Vec2 } from './mat3';
+import { invert, multiply, project, projectW, scale, type Mat3, type Vec2 } from './mat3';
 
 const SCREEN_CORNERS: Vec2[] = [
   { x: 0, y: 0 },
@@ -26,6 +26,21 @@ export function canvasToClipMatrix(screenToCanvas: Mat3): number[] | null {
     0, 0, 0, 0,
     m[6], m[7], 0, m[8],
   ];
+}
+
+/**
+ * Homografía de una pantalla que, después de calibrada, giró `angle` radianes sobre su propio centro (positivo =
+ * antihorario visto de frente). El giro se aplica en el plano de la pantalla, antes de la homografía: la perspectiva
+ * de la foto queda bien sin saber nada más. `viewport` hace falta porque la pantalla normalizada no es cuadrada.
+ */
+export function rotateScreen(screenToCanvas: Mat3, angle: number, viewport: { width: number; height: number }): Mat3 {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const { width: w, height: h } = viewport;
+  // Se rota en píxeles y no en la pantalla normalizada, que no es cuadrada: si no, el giro la deformaría.
+  const rotation: Mat3 = [c, (s * h) / w, 0, (-s * w) / h, c, 0, 0, 0, 1];
+  const center = (x: number, y: number): Mat3 => [1, 0, x, 0, 1, y, 0, 0, 1];
+  return multiply(screenToCanvas, multiply(center(0.5, 0.5), multiply(rotation, center(-0.5, -0.5))));
 }
 
 /** Las 4 esquinas de la pantalla (TL, TR, BR, BL) proyectadas al lienzo. */

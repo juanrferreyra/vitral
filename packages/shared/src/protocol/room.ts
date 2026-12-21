@@ -30,7 +30,7 @@ function smallestFreeNumber(devices: DeviceState[]): number | null {
 /** Si cambia el tamaño del viewport, la homografía de esa pantalla deja de valer. */
 function viewportPatch(device: DeviceState, viewport: Viewport): Partial<DeviceState> {
   const changed = device.viewport.width !== viewport.width || device.viewport.height !== viewport.height;
-  return { viewport, ...(changed && device.calibration ? { calibration: { status: 'missing', markers: 0 } } : {}) };
+  return { viewport, ...(changed && device.calibration ? { calibration: { status: 'missing', markers: 0 }, motion: undefined } : {}) };
 }
 
 /**
@@ -53,7 +53,7 @@ function clearCalibration(room: RoomState): RoomState {
     framing: undefined,
     content: undefined,
     playback: undefined,
-    devices: room.devices.map(({ calibration: _calibration, scanStatus: _scanStatus, ...device }) => device),
+    devices: room.devices.map(({ calibration: _calibration, scanStatus: _scanStatus, motion: _motion, ...device }) => device),
   };
 }
 
@@ -147,6 +147,7 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
         devices: room.devices.map((d) => ({
           ...d,
           calibration: d.id === deviceId ? undefined : (message.devices[d.id] ?? { status: 'missing', markers: 0 }),
+          motion: undefined,
         })),
       });
     case 'setContent':
@@ -173,6 +174,10 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
     }
     case 'assetReady':
       return touched(updateDevice(room, deviceId, { assetReady: message.key }));
+    case 'motion':
+      // Sin homografía no hay nada que corregir (por ejemplo, un aviso que llegó mientras se recalibraba).
+      if (!room.devices.find((d) => d.id === deviceId)?.calibration?.homography) return { ok: true, room };
+      return touched(updateDevice(room, deviceId, { motion: { angle: message.angle, moved: message.moved } }));
     case 'clockPing':
       // Lo responde el Durable Object antes de llegar acá; no cambia el estado.
       return { ok: true, room };

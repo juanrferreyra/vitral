@@ -1,4 +1,5 @@
 import type { Viewport } from '@vitral/shared/protocol';
+import { requestMotionPermission } from '../motion/sensors';
 
 export function currentViewport(): Viewport {
   return { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 };
@@ -53,10 +54,11 @@ function requestFullscreen(): void {
 }
 
 /**
- * Debe llamarse dentro de un toque del usuario: pantalla completa y pantalla siempre encendida. En iPhone no hay
- * pantalla completa para páginas; funciona igual porque se calibra el viewport visible.
+ * Debe llamarse dentro de un toque del usuario: pantalla completa, pantalla siempre encendida y permiso de los sensores
+ * de movimiento. En iPhone no hay pantalla completa para páginas; funciona igual porque se calibra el viewport visible.
  */
 export async function prepareScreen(): Promise<void> {
   requestFullscreen();
+  requestMotionPermission();
   await requestWakeLock();
 }

@@ -441,7 +441,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Análisis de layout + spline. ✅
 - Motor de escenas + Río de luz ✅, Saltarín ✅ y Gran Premio ✅.
 - Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
-- Audio en un dispositivo, sincronizado.
+- Audio sincronizado y "posicional": cada escena calcula sus eventos (saltos, resorte, cometas, largada, adelantamientos) y suena el dispositivo donde ocurren, con sonidos sintetizados con Web Audio. El sonido se habilita con el toque de "Estoy listo".
 
 ### Fase 3 — Pulido "wow"
 - PWA (pantalla completa en iPhone), animaciones de UI, sonidos.
@@ -450,7 +450,10 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Más escenas del catálogo.
 
 ### Fase 4 — Recalibración en vivo
-- Sensores + predicción + flash de patrón + re-detección dirigida.
+- Giroscopio: el giro sobre la mesa se corrige en vivo, sin cámara. ✅
+- Estado "movida" (inclinada o sin lecturas de los sensores): se atenúa y avisa al director. ✅
+- Que la corran sobre la mesa no se detecta: el acelerómetro de un celular no da una distancia confiable (probado y descartado).
+- Flash de patrón + re-detección dirigida con la cámara del director, para corregir desplazamientos.
 - Opción de marco con marcadores permanentes.
 
 ### Fase 5 — Ideas futuras

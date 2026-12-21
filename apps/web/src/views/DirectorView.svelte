@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { rotatedCorners, screenQuad, splinePolyline, toMat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
-  import type { CalibrationStatus, DeviceCalibration } from '@vitral/shared/protocol';
+  import { rotatedCorners, screenQuad, splinePolyline, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+  import { screenHomography, type CalibrationStatus, type DeviceCalibration, type DeviceState } from '@vitral/shared/protocol';
   import type { DetectRequest, DetectResponse } from '../calibration/detector.worker';
   import DetectorWorker from '../calibration/detector.worker?worker';
   import { MarkerAccumulator, solveCalibration, type DeviceSolution } from '../calibration/solve';
@@ -46,6 +46,14 @@
   const accumulator = new MarkerAccumulator();
   let lastStatusSent = '';
   let lastStatusAt = 0;
+
+  /** Lo que informan los sensores de cada pantalla después de calibrar: si quedó movida o cuánto la giraron. */
+  function motionLabel(device: DeviceState, status: CalibrationStatus | 'waiting'): string | null {
+    if (status === 'waiting' || !device.motion) return null;
+    if (device.motion.moved) return 'Movida: recalibrá';
+    const degrees = Math.round((device.motion.angle * 180) / Math.PI);
+    return degrees ? `${STATUS_LABEL[status]} · girada ${degrees}°` : null;
+  }
 
   function statusOf(deviceId: string): CalibrationStatus | 'waiting' {
     if (calibrating) return solutions.find((s) => s.deviceId === deviceId)?.status ?? 'waiting';
@@ -161,12 +169,11 @@
 
     const shown = calibrating
       ? solutions
-      : room.devices
-          .filter((d) => d.calibration?.homography && room.photo)
-          .map((d) => ({
-            deviceId: d.id,
-            quad: screenQuad(toMat3(d.calibration!.homography!)).map((p) => ({ x: p.x * room.photo!.width, y: p.y * room.photo!.width })),
-          }));
+      : room.devices.flatMap((d) => {
+          const homography = screenHomography(d);
+          if (!homography || !room.photo) return [];
+          return [{ deviceId: d.id, quad: screenQuad(homography).map((p) => ({ x: p.x * room.photo!.width, y: p.y * room.photo!.width })) }];
+        });
 
     for (const solution of shown) {
       if (!solution.quad) continue;
@@ -417,9 +424,10 @@
     <ul class="chips">
       {#each screens as device (device.id)}
         {@const status = statusOf(device.id)}
-        <li class={status}>
+        {@const motion = calibrating ? null : motionLabel(device, status)}
+        <li class={device.motion?.moved && !calibrating ? 'moved' : status}>
           <span class="dot" style:background={colorFor(device.number)}>{device.number + 1}</span>
-          {status === 'waiting' ? (device.markers ? 'Buscando…' : 'Sin patrón') : STATUS_LABEL[status]}
+          {motion ?? (status === 'waiting' ? (device.markers ? 'Buscando…' : 'Sin patrón') : STATUS_LABEL[status])}
         </li>
       {/each}
     </ul>
@@ -505,7 +513,8 @@
   .chips li.doubtful {
     background: color-mix(in srgb, var(--warn) 35%, #252b38);
   }
-  .chips li.missing {
+  .chips li.missing,
+  .chips li.moved {
     background: color-mix(in srgb, var(--bad) 35%, #252b38);
   }
   .dot {

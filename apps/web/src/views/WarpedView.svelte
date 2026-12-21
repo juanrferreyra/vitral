@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { toMat3, type RotatedRect } from '@vitral/shared/geometry';
+  import { rotateScreen, toMat3, type RotatedRect } from '@vitral/shared/geometry';
   import { contentKey, playbackPosition, type Content } from '@vitral/shared/protocol';
   import { videoSrc } from '../content/catalog';
   import { colorFor } from '../lib/device';
+  import { rememberMotion, rememberedMotion } from '../motion/memory';
+  import { listenMotion, motionNeedsPermission, requestMotionPermission } from '../motion/sensors';
+  import { MotionTracker, type MotionState } from '../motion/tracker';
   import { SyncedVideo } from '../playback/syncedVideo';
   import { imageLayer, videoLayer, type FramedLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
@@ -31,6 +34,72 @@
 
   let layer: Layer | null = null;
   let video: SyncedVideo | null = null;
+
+  /**
+   * Los sensores corrigen en vivo cuánto giró la pantalla sobre la mesa desde la calibración. El giro se aplica acá
+   * mismo en cada lectura. A la sala se le avisa cada tanto, comparando contra lo que tiene guardado: así se corrige
+   * solo un aviso perdido en una reconexión o uno viejo que llegó después de recalibrar.
+   */
+  const REPORT_STEP = Math.PI / 180;
+  const REPORT_INTERVAL_MS = 400;
+  const SILENT_SENSORS_MS = 2000;
+  const tracker = new MotionTracker();
+  let moved = $state(false);
+  let sensorsSilent = $state(false);
+  let sensorsHeard = false;
+  let lastReport = 0;
+  let reportTimer: ReturnType<typeof setTimeout> | undefined;
+  const savedMotion = $derived(JSON.stringify(me.motion ?? null));
+  let homographyFrame = 0;
+  let appliedAngle = 0;
+
+  function applyHomography() {
+    homographyFrame = 0;
+    if (!renderer || !homography) return;
+    appliedAngle = tracker.current.angle;
+    renderer.setHomography(appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography);
+  }
+
+  function report(force = false) {
+    const local = tracker.current;
+    const saved = client.me?.motion ?? { angle: 0, moved: false };
+    const turned = Math.abs(Math.atan2(Math.sin(local.angle - saved.angle), Math.cos(local.angle - saved.angle)));
+    const differs = local.moved !== saved.moved || turned >= REPORT_STEP;
+    const now = performance.now();
+    if (!homography || !client.connected || !differs) return;
+    const wait = lastReport + REPORT_INTERVAL_MS - now;
+    if (!force && wait > 0) {
+      reportTimer ??= setTimeout(() => {
+        reportTimer = undefined;
+        report();
+      }, wait);
+      return;
+    }
+    lastReport = now;
+    client.send({ type: 'motion', angle: local.angle, moved: local.moved });
+    rememberMotion(homographyKey, local);
+  }
+
+  function onMotion(state: MotionState) {
+    sensorsHeard = true;
+    sensorsSilent = false;
+    if (!homography) return;
+    if (state.angle !== appliedAngle && !homographyFrame) homographyFrame = requestAnimationFrame(applyHomography);
+    const flipped = state.moved !== moved;
+    moved = state.moved;
+    report(flipped);
+  }
+
+  function keepGoing() {
+    requestMotionPermission();
+    tracker.acceptPosition();
+    onMotion(tracker.current);
+  }
+
+  function enableSensors() {
+    requestMotionPermission();
+    sensorsSilent = false;
+  }
 
   /** Posición de la reproducción en segundos, según el reloj sincronizado con el servidor. */
   function position(): number {
@@ -69,12 +138,21 @@
   }
 
   onMount(() => {
+    const stopMotion = listenMotion((sample) => onMotion(tracker.update(sample)));
+    // Si la página se recargó durante la función, nadie tocó la pantalla para dar el permiso (iPhone lo exige). En una
+    // compu no hay sensores que esperar, aunque el navegador también tenga el pedido de permiso.
+    const touch = matchMedia('(pointer: coarse)').matches;
+    const silentTimer = touch && motionNeedsPermission() ? setTimeout(() => (sensorsSilent = !sensorsHeard), SILENT_SENSORS_MS) : undefined;
     renderer = new WarpedRenderer(canvas);
     renderer.setClock(position, () => {
       const playback = client.room?.playback;
       video?.sync(position(), playback?.playing ?? false);
     });
     return () => {
+      stopMotion();
+      clearTimeout(silentTimer);
+      clearTimeout(reportTimer);
+      cancelAnimationFrame(homographyFrame);
       video?.dispose();
       renderer?.dispose();
     };
@@ -102,10 +180,32 @@
     });
   });
 
+  // Va antes de aplicar la homografía. Una calibración nueva pasa a ser la referencia; si ya había movimiento para esta
+  // misma calibración, la página se recargó y se retoma desde ahí.
+  $effect(() => {
+    void homographyKey;
+    untrack(() => {
+      const known = rememberedMotion(homographyKey) ?? me.motion;
+      if (known) tracker.restore(known.angle, known.moved);
+      else tracker.reset();
+      moved = tracker.current.moved;
+    });
+  });
+
   $effect(() => {
     if (!renderer || !homography) return;
     renderer.resize(width, height, window.devicePixelRatio || 1);
-    renderer.setHomography(homography);
+    untrack(applyHomography);
+  });
+
+  // Mientras hay lecturas, cada una vuelve a comparar con lo guardado; esto cubre lo que cambia del lado de la sala.
+  $effect(() => {
+    void savedMotion;
+    untrack(() => report());
+  });
+
+  $effect(() => {
+    if (client.connected) untrack(() => report(true));
   });
 </script>
 
@@ -124,10 +224,18 @@
     <h2>No te pude ubicar</h2>
     <p>Subí el brillo, sacá reflejos y pedile a {director?.name ?? 'quien saca la foto'} que recalibre.</p>
   </main>
+{:else if moved}
+  <div class="fill center moved">
+    <h2>Me movieron</h2>
+    <p>Pedile a {director?.name ?? 'quien saca la foto'} que recalibre.</p>
+    <button class="secondary" onclick={keepGoing}>Seguir igual</button>
+  </div>
 {:else if failed}
   <div class="toast">{failed}</div>
 {:else if blocked}
   <button class="fill center unblock" onclick={() => video?.resume()}>Tocá para empezar</button>
+{:else if sensorsSilent}
+  <button class="sensors" onclick={enableSensors}>Tocá para que siga los giros</button>
 {/if}
 
 <style>
@@ -141,6 +249,21 @@
   }
   .lost {
     background: #3a0d14;
+  }
+  .sensors {
+    position: fixed;
+    left: 50%;
+    bottom: 1rem;
+    transform: translateX(-50%);
+    font-size: 0.85rem;
+    padding: 0.45rem 0.9rem;
+  }
+  .moved {
+    background: rgba(11, 13, 18, 0.78);
+  }
+  .moved h2 {
+    margin: 0;
+    color: var(--warn);
   }
   .lost h2 {
     margin: 0;

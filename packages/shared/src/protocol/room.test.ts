@@ -9,6 +9,7 @@ import {
   type RoomState,
 } from './messages';
 import { PLAY_LEAD_MS, applyMessage, createRoom, disconnect } from './room';
+import { screenHomography } from './screen';
 
 const phoneViewport = { width: 390, height: 844, dpr: 3 };
 
@@ -125,6 +126,62 @@ describe('applyMessage', () => {
     const rotated = apply(calibrated, juan, { type: 'viewport', viewport: { width: 844, height: 390, dpr: 3 } });
 
     expect(rotated.devices[0]?.calibration?.status).toBe('missing');
+  });
+});
+
+describe('movimiento de las pantallas', () => {
+  function calibratedRoom(): RoomState {
+    const calibrating = apply(roomWith(juan, ana), juan, { type: 'claimDirector' });
+    return apply(calibrating, juan, {
+      type: 'calibration',
+      photo: { width: 1920, height: 1080 },
+      devices: { [ana]: { status: 'ok', markers: 2, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      framing: { x: 0, y: 0, width: 1, height: 0.5, rotation: 0 },
+      content: { kind: 'testImage' },
+    });
+  }
+
+  it('guarda lo que giró una pantalla calibrada y lo aplica a su homografía', () => {
+    const turned = apply(calibratedRoom(), ana, { type: 'motion', angle: Math.PI / 2, moved: false });
+    const anaScreen = turned.devices.find((d) => d.id === ana)!;
+    const turnedHomography = screenHomography(anaScreen)!;
+
+    expect(anaScreen.motion).toEqual({ angle: Math.PI / 2, moved: false });
+    expect(turnedHomography[0]).toBeCloseTo(0);
+    expect(turnedHomography[1]).toBeCloseTo(phoneViewport.height / phoneViewport.width);
+  });
+
+  it('olvida el movimiento al recalibrar', () => {
+    const moved = apply(calibratedRoom(), ana, { type: 'motion', angle: 0.3, moved: true });
+    const recalibrating = apply(moved, juan, { type: 'recalibrate' });
+
+    expect(recalibrating.devices.find((d) => d.id === ana)?.motion).toBeUndefined();
+  });
+
+  it('olvida el movimiento al llegar una calibración nueva', () => {
+    const moved = apply(calibratedRoom(), ana, { type: 'motion', angle: 0.3, moved: true });
+    const recalibrated = apply(moved, juan, {
+      type: 'calibration',
+      photo: { width: 1920, height: 1080 },
+      devices: { [ana]: { status: 'ok', markers: 2, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1] } },
+      framing: { x: 0, y: 0, width: 1, height: 0.5, rotation: 0 },
+      content: { kind: 'testImage' },
+    });
+
+    expect(recalibrated.devices.find((d) => d.id === ana)?.motion).toBeUndefined();
+  });
+
+  it('olvida el movimiento cuando la pantalla cambia de tamaño', () => {
+    const moved = apply(calibratedRoom(), ana, { type: 'motion', angle: 0.3, moved: true });
+    const resized = apply(moved, ana, { type: 'viewport', viewport: { ...phoneViewport, width: phoneViewport.height, height: phoneViewport.width } });
+
+    expect(resized.devices.find((d) => d.id === ana)?.motion).toBeUndefined();
+  });
+
+  it('ignora el movimiento de una pantalla que no está calibrada', () => {
+    const waiting = apply(roomWith(juan, ana), ana, { type: 'motion', angle: 0.3, moved: true });
+
+    expect(waiting.devices.find((d) => d.id === ana)?.motion).toBeUndefined();
   });
 });
 

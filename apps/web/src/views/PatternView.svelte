@@ -2,9 +2,12 @@
   import type { CalibrationStatus } from '@vitral/shared/protocol';
   import { drawPattern, patternLayout } from '../calibration/pattern';
   import { fullscreenSupported, prepareScreen, screenState } from '../lib/screen.svelte';
+  import { forgetMotion } from '../motion/memory';
   import type { RoomClient } from '../net/roomClient.svelte';
 
   let { client }: { client: RoomClient } = $props();
+
+  forgetMotion();
 
   const FRAME_COLORS: Record<CalibrationStatus | 'waiting', string> = {
     waiting: '#c5cad3',

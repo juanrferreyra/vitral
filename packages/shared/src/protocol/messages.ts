@@ -139,6 +139,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('play') }),
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('assetReady'), key: z.string().max(120) }),
+  z.object({ type: z.literal('motion'), angle: finite.min(-2 * Math.PI).max(2 * Math.PI), moved: z.boolean() }),
   /** Sincronización de reloj: el servidor responde solo a quien pregunta, sin tocar el estado. */
   z.object({ type: z.literal('clockPing'), t0: finite }),
 ]);
@@ -159,6 +160,17 @@ export interface DeviceState {
   calibration?: DeviceCalibration;
   /** `contentKey` del último contenido que esta pantalla terminó de cargar. */
   assetReady?: string;
+  /** Lo que midieron los sensores desde la última calibración (ver ScreenMotion). */
+  motion?: ScreenMotion;
+}
+
+/**
+ * Movimiento de una pantalla desde que se calibró. `angle`: cuánto giró sobre la mesa (radianes, antihorario visto de
+ * frente), que se compensa sin cámara. `moved`: la inclinaron o los sensores dejaron de leer, y la homografía ya no es confiable.
+ */
+export interface ScreenMotion {
+  angle: number;
+  moved: boolean;
 }
 
 export interface RoomState {
