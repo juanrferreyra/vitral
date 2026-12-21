@@ -59,3 +59,55 @@ export function sceneBuilder() {
   };
   return { root, add, dispose: () => disposables.forEach((d) => d.dispose()) };
 }
+
+/** Muchas figuras de colores en una sola malla: la GPU las dibuja de una vez. */
+export class ColoredShapes {
+  private positions: number[] = [];
+  private colors: number[] = [];
+  private color = new THREE.Color();
+
+  private vertex(p: Vec2, color: THREE.ColorRepresentation): void {
+    this.color.set(color);
+    this.positions.push(p.x, p.y, 0);
+    this.colors.push(this.color.r, this.color.g, this.color.b);
+  }
+
+  triangle(a: Vec2, b: Vec2, c: Vec2, color: THREE.ColorRepresentation, colorB = color, colorC = color): void {
+    this.vertex(a, color);
+    this.vertex(b, colorB);
+    this.vertex(c, colorC);
+  }
+
+  /** Siempre 6 vértices por cuadrilátero: se puede revelar de a uno con setDrawRange. */
+  quad(corners: Vec2[], color: THREE.ColorRepresentation): void {
+    const [a, b, c, d] = corners as [Vec2, Vec2, Vec2, Vec2];
+    this.triangle(a, b, c, color);
+    this.triangle(a, c, d, color);
+  }
+
+  /** Polígono convexo. */
+  polygon(points: Vec2[], color: THREE.ColorRepresentation): void {
+    for (let i = 1; i < points.length - 1; i++) this.triangle(points[0]!, points[i]!, points[i + 1]!, color);
+  }
+
+  circle(center: Vec2, radius: number, color: THREE.ColorRepresentation, scaleY = 1, segments = 20): void {
+    const at = (k: number) => ({ x: center.x + Math.cos((k / segments) * 2 * Math.PI) * radius, y: center.y + Math.sin((k / segments) * 2 * Math.PI) * radius * scaleY });
+    for (let k = 0; k < segments; k++) this.triangle(center, at(k), at(k + 1), color);
+  }
+
+  /** Rectángulo con degradé vertical. */
+  gradient(x0: number, y0: number, x1: number, y1: number, top: THREE.ColorRepresentation, bottom: THREE.ColorRepresentation): void {
+    const [a, b, c, d] = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+    this.triangle(a, b, c, top, top, bottom);
+    this.triangle(a, c, d, top, bottom, bottom);
+  }
+
+  mesh(): THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
+    const paint = material('#ffffff');
+    paint.vertexColors = true;
+    return new THREE.Mesh(geometry, paint);
+  }
+}

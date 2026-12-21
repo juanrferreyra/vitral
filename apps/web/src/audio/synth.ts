@@ -28,6 +28,17 @@ export function unlockAudio(): void {
   if (context.state !== 'running' && context.state !== 'closed') void context.resume().catch(() => undefined);
 }
 
+/** Dos notas suaves al tocar "Estoy listo": confirman que el sonido quedó habilitado en este dispositivo. */
+export function chime(): void {
+  const ctx = context;
+  if (!ctx || !output) return;
+  const destination = output;
+  void ctx
+    .resume()
+    .then(() => new Voice(ctx, destination, noise!).notes('sine', ctx.currentTime + 0.02, [NOTE(12), NOTE(19)], 0.12, 0.4, 0.15))
+    .catch(() => undefined);
+}
+
 export function playCues(cues: Cue[]): void {
   if (!context || !output || context.state !== 'running') return;
   for (const cue of cues) {
@@ -137,6 +148,32 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number) => void> = {
   skid(v, when) {
     v.hiss(when, 0.7, 'bandpass', [[0, 2400], [0.3, 3100], [0.65, 1900]], 9, v.envelope(when, 0.4, 0.02, 0.65));
     v.tone('sawtooth', when, 0.6, [[0, 1150], [0.25, 1350], [0.55, 900]], v.envelope(when, 0.025, 0.02, 0.55));
+  },
+  /** Moneda: dos notas agudas y brillantes, la segunda más larga. */
+  coin(v, when) {
+    v.tone('square', when, 0.07, [[0, NOTE(35)]], v.envelope(when, 0.07, 0.003, 0.07));
+    v.tone('square', when + 0.07, 0.35, [[0, NOTE(40)]], v.envelope(when + 0.07, 0.07, 0.003, 0.35));
+  },
+  /** Cañonazo: un golpe grave con estampido de aire. */
+  cannon(v, when) {
+    v.tone('sine', when, 0.5, [[0, 110], [0.4, 35]], v.envelope(when, 0.9, 0.004, 0.45));
+    v.hiss(when, 0.6, 'lowpass', [[0, 2200], [0.5, 300]], 0.8, v.envelope(when, 0.5, 0.004, 0.55));
+  },
+  /** Portal: un remolino que sube de tono con un brillo encima. */
+  portal(v, when) {
+    v.tone('sine', when, 0.55, [[0, 220], [0.5, 880]], v.envelope(when, 0.22, 0.05, 0.5));
+    v.hiss(when, 0.55, 'bandpass', [[0, 500], [0.5, 4000]], 4, v.envelope(when, 0.15, 0.1, 0.5));
+    v.notes('sine', when + 0.1, [NOTE(24), NOTE(31), NOTE(36)], 0.06, 0.3, 0.05);
+  },
+  /** Tirolesa: la roldana que zumba sobre el cable y va tomando velocidad. */
+  zip(v, when) {
+    v.hiss(when, 1.2, 'bandpass', [[0, 900], [1.1, 2600]], 6, v.envelope(when, 0.2, 0.1, 1.15));
+    v.tone('sawtooth', when, 1.1, [[0, 180], [1, 420]], v.envelope(when, 0.03, 0.1, 1.05));
+  },
+  /** Pisotón: un "plop" blando hacia abajo. */
+  stomp(v, when) {
+    v.tone('square', when, 0.16, [[0, 520], [0.14, 130]], v.envelope(when, 0.12, 0.004, 0.15));
+    v.tone('sine', when, 0.2, [[0, 160], [0.18, 60]], v.envelope(when, 0.5, 0.004, 0.18));
   },
   light(v, when) {
     v.tone('sine', when, 0.25, [[0, 660]], v.envelope(when, 0.3, 0.005, 0.22));

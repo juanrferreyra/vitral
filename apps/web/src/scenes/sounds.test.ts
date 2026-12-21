@@ -51,12 +51,13 @@ describe('sonidos de las escenas en cada pantalla', () => {
     expect(firstComet).toEqual([...firstComet].sort((a, b) => a - b));
   });
 
-  it('el Saltarín hace sonar saltos y aterrizajes en todas las pantallas, y la meta en una sola', () => {
+  it('el Saltarín hace sonar saltos y aterrizajes en todas las pantallas, la meta en una sola y la vuelta al principio', () => {
     const heard = listen('hopper', row, 40);
+    const wayBack: SoundKind[] = ['spring', 'cannon', 'portal'];
 
     for (const cues of heard) expect(kindsOf(cues).has('land')).toBe(true);
     expect(heard.filter((cues) => kindsOf(cues).has('goal'))).toHaveLength(1);
-    expect(heard.some((cues) => kindsOf(cues).has('spring'))).toBe(true);
+    expect(heard.some((cues) => wayBack.some((kind) => kindsOf(cues).has(kind)))).toBe(true);
   });
 
   it('el semáforo suena en una sola pantalla y los autos pasan por todas', () => {

@@ -445,7 +445,8 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Control de volumen o silencio desde el director.
 - Gran Premio como carrera de verdad: pilotos con personalidad (velocidad en recta, agarre en curva, frenada, agresividad, desgaste), trazada ideal, rebufo, ataques y defensas, errores (irse largo, trompos) con humo y huellas, luces de freno y tabla de posiciones con vuelta más rápida en el semáforo. ✅
 - Gran Premio: entorno (tribunas, boxes, grava), ruedas que giran y circuitos con chicanas.
-- Saltarín: personaje animado, fondos con paralaje por mundo y obstáculos nuevos (portales entre pantallas, cañón, tirolesa, plataformas móviles, monedas).
+- Saltarín como juego de plataformas: cada pantalla es un mundo (noche, atardecer, bosque, nieve, desierto, volcán) con montañas en paralaje y clima; personaje con vincha al viento, manos y caras; huecos grandes con resorte, cañón o portal, bajadas en tirolesa; pinches, bichos para pisar y monedas. Un "ding" al tocar "Estoy listo" confirma que hay sonido. ✅
+- Saltarín: plataformas móviles y contador de monedas.
 
 ### Fase 3 — Pulido "wow"
 - PWA (pantalla completa en iPhone), animaciones de UI, sonidos.

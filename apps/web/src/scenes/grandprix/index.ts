@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import type { Vec2 } from '@vitral/shared/geometry';
+import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import type { Content } from '@vitral/shared/protocol';
 import { periodicEvents, type SoundEvent } from '../../audio/cues';
 import type { Layer } from '../../render/warpedRenderer';
-import { circle, material, node, polygon, rect, sceneBuilder } from '../draw';
+import { circle, ColoredShapes, material, node, polygon, rect, sceneBuilder } from '../draw';
 import { seededRandom } from '../random';
 import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, raceTime, standings } from './race';
 import { trackAt } from './track';
@@ -23,30 +23,6 @@ const SMOKE_PUFFS = 6;
 const SMOKE_SECONDS = 0.9;
 const SKID_SECONDS = 0.6;
 const SKID_OPACITY = 0.55;
-
-/** Triángulos con color por vértice, para dibujar muchos cuadraditos (pianos, cuadros) en una sola malla. */
-class ColoredQuads {
-  private positions: number[] = [];
-  private colors: number[] = [];
-  private color = new THREE.Color();
-
-  quad(corners: Vec2[], color: THREE.ColorRepresentation): void {
-    this.color.set(color);
-    for (const i of [0, 1, 2, 0, 2, 3]) {
-      this.positions.push(corners[i]!.x, corners[i]!.y, 0);
-      this.colors.push(this.color.r, this.color.g, this.color.b);
-    }
-  }
-
-  mesh(): THREE.Mesh {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
-    const paint = material('#ffffff');
-    paint.vertexColors = true;
-    return new THREE.Mesh(geometry, paint);
-  }
-}
 
 /** Auto de Fórmula visto desde arriba, con la trompa hacia +x. */
 function carModel(length: number, width: number, color: string, helmet: string): THREE.Object3D {
@@ -79,15 +55,6 @@ function carModel(length: number, width: number, color: string, helmet: string):
   return car;
 }
 
-/** Si el punto cae dentro de un contorno convexo (en cualquier sentido de giro). */
-function insideQuad(quad: Vec2[], p: Vec2): boolean {
-  const sides = quad.map((a, i) => {
-    const b = quad[(i + 1) % quad.length]!;
-    return Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
-  });
-  return sides.every((side) => side >= 0) || sides.every((side) => side <= 0);
-}
-
 /**
  * Gran Premio: autos que corren por un circuito que pasa por todas las pantallas. La carrera se simula entera al
  * cargar la escena, igual en cada pantalla; después cada una solo la reproduce según el reloj de la sala.
@@ -104,7 +71,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   const samples = Array.from({ length: track.count + 1 }, (_, i) => trackAt(track, i * track.step));
   const offset = (p: { x: number; y: number; nx: number; ny: number }, lateral: number): Vec2 => ({ x: p.x + p.nx * lateral, y: p.y + p.ny * lateral });
 
-  const asphalt = new ColoredQuads();
+  const asphalt = new ColoredShapes();
   for (let i = 0; i < track.count; i++) {
     const [a, b] = [samples[i]!, samples[i + 1]!];
     asphalt.quad([offset(a, -track.halfWidth), offset(b, -track.halfWidth), offset(b, track.halfWidth), offset(a, track.halfWidth)], '#3a3e46');
@@ -112,7 +79,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   add(root, asphalt.mesh());
 
   const kerb = track.kerbWidth;
-  const kerbs = new ColoredQuads();
+  const kerbs = new ColoredShapes();
   // Cantidad par: así el último piano y el primero no quedan del mismo color en la costura del circuito.
   const stripes = 2 * Math.max(4, Math.round(track.length / (0.07 * S)));
   const perStripe = track.count / stripes;
@@ -127,7 +94,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   add(root, kerbs.mesh());
 
   const startAt = (s: number) => trackAt(track, s);
-  const checker = new ColoredQuads();
+  const checker = new ColoredShapes();
   const cells = Math.max(4, Math.round((2 * track.halfWidth) / (0.022 * S)));
   const cell = (2 * track.halfWidth) / cells;
   for (let row = 0; row < 2; row++) {
@@ -225,7 +192,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     y: pose.position.y + Math.cos(pose.heading) * lateral,
   });
   const skids = race.incidents.map((incident) => {
-    const strips = new ColoredQuads();
+    const strips = new ColoredShapes();
     const steps = 10;
     const length = Math.min(SKID_SECONDS, incident.end - incident.start);
     for (let k = 0; k < steps; k++) {

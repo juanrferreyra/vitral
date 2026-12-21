@@ -1,5 +1,6 @@
 <script lang="ts">
   import QRCode from 'qrcode';
+  import { chime } from '../audio/synth';
   import { colorFor } from '../lib/device';
   import { joinUrl } from '../lib/config';
   import { prepareScreen } from '../lib/screen.svelte';
@@ -38,7 +39,10 @@
   });
 
   async function toggleReady() {
-    if (!me.ready) await prepareScreen();
+    if (!me.ready) {
+      await prepareScreen();
+      chime();
+    }
     client.send({ type: 'ready', ready: !me.ready });
   }
 

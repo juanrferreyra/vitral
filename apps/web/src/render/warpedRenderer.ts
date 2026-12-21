@@ -49,6 +49,8 @@ export class WarpedRenderer {
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setClearColor('#000');
+    // Las escenas pueden recortar lo que dibujan al contorno de una pantalla (planos de recorte en el lienzo).
+    this.renderer.localClippingEnabled = true;
     canvas.addEventListener('webglcontextrestored', this.onContextRestored);
   }
 

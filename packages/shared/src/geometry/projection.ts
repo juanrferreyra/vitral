@@ -63,6 +63,15 @@ export function isConvexQuad(quad: Vec2[]): boolean {
   return true;
 }
 
+/** Si el punto cae dentro de un contorno convexo (en cualquier sentido de giro). */
+export function insideQuad(quad: Vec2[], p: Vec2): boolean {
+  const sides = quad.map((a, i) => {
+    const b = quad[(i + 1) % quad.length]!;
+    return Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+  });
+  return sides.every((side) => side >= 0) || sides.every((side) => side <= 0);
+}
+
 export function polygonArea(points: Vec2[]): number {
   let sum = 0;
   for (let i = 0; i < points.length; i++) {
