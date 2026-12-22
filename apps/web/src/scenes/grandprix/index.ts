@@ -23,6 +23,7 @@ const SMOKE_PUFFS = 6;
 const SMOKE_SECONDS = 0.9;
 const SKID_SECONDS = 0.6;
 const SKID_OPACITY = 0.55;
+const SHADOW_OPACITY = 0.28;
 const CONTACT_SPARKS = 8;
 const SPARK_SECONDS = 0.45;
 
@@ -32,7 +33,6 @@ function carModel(length: number, width: number, color: string, helmet: string):
   const L = length;
   const W = width;
   const part = (geometry: THREE.BufferGeometry, paint: string, opacity = 1) => car.add(new THREE.Mesh(geometry, material(paint, opacity)));
-  part(rect(-0.62 * L, -0.42 * W, 0.5 * L, 0.58 * W), '#000000', 0.28);
   for (const [x0, x1] of [[-0.42, -0.2], [0.2, 0.36]] as const) {
     for (const side of [-1, 1]) part(rect(x0 * L, side * 0.3 * W, x1 * L, side * 0.5 * W), '#15161a');
   }
@@ -55,6 +55,21 @@ function carModel(length: number, width: number, color: string, helmet: string):
   part(rect(0.16 * L, -0.05 * W, 0.4 * L, 0.05 * W), '#ffffff', 0.85);
   car.add(circle(0.13 * W, helmet, -0.04 * L, 0));
   return car;
+}
+
+/**
+ * Sombra del auto: su silueta en franjas que no se pisan, para que la transparencia no oscurezca dos veces donde se
+ * superpondrían dos piezas.
+ */
+function carShadow(length: number, width: number): THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> {
+  const shapes = new ColoredShapes();
+  const bands = [[-0.5, -0.42, 0.42], [-0.42, -0.2, 0.5], [-0.2, 0.2, 0.32], [0.2, 0.36, 0.5], [0.36, 0.4, 0.1], [0.4, 0.5, 0.45]] as const;
+  for (const [x0, x1, half] of bands) {
+    const [a, b] = [x0 * length, x1 * length];
+    const h = half * width;
+    shapes.quad([{ x: a, y: -h }, { x: b, y: -h }, { x: b, y: h }, { x: a, y: h }], '#000000');
+  }
+  return shapes.mesh();
 }
 
 /**
@@ -208,6 +223,9 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   });
 
   const winnerRing = add(root, new THREE.Mesh(new THREE.RingGeometry(race.carLength * 0.62, race.carLength * 0.75, 40), material('#ffd23f', 0)));
+  // El sol está siempre en el mismo lugar: la sombra gira con la silueta del auto, pero cae siempre hacia el mismo lado.
+  const sun = { x: 0.07 * race.carLength, y: 0.11 * race.carLength };
+  const shadows = Array.from({ length: CARS }, () => add(root, carShadow(race.carLength, race.carWidth)));
   const cars = Array.from({ length: CARS }, (_, i) => {
     const car = add(root, carModel(race.carLength, race.carWidth, CAR_COLORS[i]!, HELMETS[i]!));
     const materials = car.children.map((part) => (part as THREE.Mesh).material as THREE.MeshBasicMaterial);
@@ -284,6 +302,10 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
         const pose = carAt(race, i, t);
         car.position.set(pose.position.x, pose.position.y, 0);
         car.rotation.z = pose.heading;
+        const shadow = shadows[i]!;
+        shadow.position.set(pose.position.x + sun.x, pose.position.y + sun.y, 0);
+        shadow.rotation.z = pose.heading;
+        shadow.material.opacity = SHADOW_OPACITY * fade;
         materials.forEach((m, k) => (m.opacity = opacities[k]! * fade));
         brake.visible = pose.braking && fade > 0.5;
       });
