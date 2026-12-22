@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -81,6 +81,8 @@ export const contentSchema = z.discriminatedUnion('kind', [
     scale: z.number().positive().max(10),
     /** Contorno de cada pantalla en el lienzo, en el orden en que las recorre el camino. */
     screens: z.array(z.array(canvasPoint).length(4)).max(MAX_DEVICES_PER_ROOM).default([]),
+    /** Número del dispositivo de cada pantalla (mismo orden que `screens`): a quién le corresponde un toque. */
+    owners: z.array(z.number().int().min(0)).max(MAX_DEVICES_PER_ROOM).default([]),
   }),
 ]);
 export type Content = z.infer<typeof contentSchema>;

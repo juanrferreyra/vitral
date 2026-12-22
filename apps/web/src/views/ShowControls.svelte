@@ -2,7 +2,7 @@
   import type { RotatedRect } from '@vitral/shared/geometry';
   import { contentKey, type Content } from '@vitral/shared/protocol';
   import { SCENES, VIDEOS, findVideo } from '../content/catalog';
-  import { calibratedQuads, coverScreens, sceneContent } from '../director/framing';
+  import { calibratedQuads, calibratedScreens, coverScreens, sceneContent } from '../director/framing';
   import { TEST_IMAGE_ASPECT } from '../render/testImage';
   import type { RoomClient } from '../net/roomClient.svelte';
 
@@ -37,14 +37,15 @@
   }
 
   function choose(value: string) {
-    const quads = calibratedQuads(room);
+    const screens = calibratedScreens(room);
+    const quads = screens.map((screen) => screen.quad);
     if (quads.length === 0) return;
     const [kind, id] = value.split(':') as [string, string | undefined];
     const next: Content =
       kind === 'video'
         ? { kind: 'video', id: id! }
         : kind === 'scene'
-          ? sceneContent(id!, quads, Math.floor(Math.random() * 2 ** 31))
+          ? sceneContent(id!, quads, Math.floor(Math.random() * 2 ** 31), screens.map((screen) => screen.owner))
           : { kind: 'testImage' };
     editing = false;
     client.send({ type: 'setContent', content: next, framing: coverScreens(quads, aspectOf(next)) });

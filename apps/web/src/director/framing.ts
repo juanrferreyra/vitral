@@ -51,12 +51,17 @@ export function rotateAround(f: RotatedRect, anchor: Vec2, angle: number): Rotat
   return pinch(f, anchor, { x: anchor.x + 1, y: anchor.y }, anchor, { x: anchor.x + Math.cos(angle), y: anchor.y + Math.sin(angle) });
 }
 
-/** Contornos de las pantallas calibradas (con lo que giraron después), en coordenadas del lienzo. */
-export function calibratedQuads(room: RoomState): Vec2[][] {
+/** Pantallas calibradas: su contorno en el lienzo y el número del dispositivo que la muestra. */
+export function calibratedScreens(room: RoomState): { quad: Vec2[]; owner: number }[] {
   return room.devices.flatMap((d) => {
     const homography = screenHomography(d);
-    return homography ? [screenQuad(homography)] : [];
+    return homography ? [{ quad: screenQuad(homography), owner: d.number }] : [];
   });
+}
+
+/** Contornos de las pantallas calibradas (con lo que giraron después), en coordenadas del lienzo. */
+export function calibratedQuads(room: RoomState): Vec2[][] {
+  return calibratedScreens(room).map((screen) => screen.quad);
 }
 
 /** Encuadre inicial: el contenido cubre todas las pantallas, sin rotar. */
@@ -65,8 +70,16 @@ export function coverScreens(quads: Vec2[][], aspect: number): RotatedRect {
 }
 
 /** Las escenas reciben el camino ya calculado: así todas las pantallas recorren exactamente el mismo. */
-export function sceneContent(id: string, quads: Vec2[][], seed: number): Extract<Content, { kind: 'scene' }> {
+export function sceneContent(id: string, quads: Vec2[][], seed: number, owners: number[] = []): Extract<Content, { kind: 'scene' }> {
   const layout = analyzeLayout(quads);
   const scale = Math.sqrt(quads.reduce((s, q) => s + polygonArea(q), 0) / quads.length);
-  return { kind: 'scene', id, seed, path: layout.path, scale, screens: layout.order.map((i) => quads[i]!) };
+  return {
+    kind: 'scene',
+    id,
+    seed,
+    path: layout.path,
+    scale,
+    screens: layout.order.map((i) => quads[i]!),
+    owners: owners.length === quads.length ? layout.order.map((i) => owners[i]!) : [],
+  };
 }

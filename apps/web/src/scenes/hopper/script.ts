@@ -15,6 +15,8 @@ export interface Platform {
 export interface Visit extends Platform {
   screen: number;
   arrive: number;
+  /** Cuándo deja el piso de la pantalla: empieza a cruzar o, en la meta, a festejar. */
+  takeoff: number;
   leave: number;
 }
 
@@ -401,9 +403,10 @@ export function buildScript({ screens, scale, seed = 0, route, from = null }: Sc
       // La meta queda en un lugar al azar de la segunda mitad del piso.
       const at = lerp(current.entry, current.exit, 0.55 + 0.3 * random());
       runAcross(position, at, featureFor(i));
+      const takeoff = clock;
       push({ kind: 'celebrate', duration: CELEBRATION, at });
       goal = { at, facing: facingOf(current.entry, current.exit) };
-      visits.push({ screen, ...current, arrive, leave: clock });
+      visits.push({ screen, ...current, arrive, takeoff, leave: clock });
       return;
     }
     const nextScreen = route[i + 1]!;
@@ -413,8 +416,9 @@ export function buildScript({ screens, scale, seed = 0, route, from = null }: Sc
     const crossing = nextScreen === screen ? nextFar() : crossingFor(current.exit, next.entry);
     const takeoff = takeoffFor(current, crossing);
     runAcross(position, takeoff, featureFor(i));
+    const leavesFloor = clock;
     cross(takeoff, next.entry, crossing);
-    visits.push({ screen, ...current, arrive, leave: clock });
+    visits.push({ screen, ...current, arrive, takeoff: leavesFloor, leave: clock });
     current = next;
     position = next.entry;
   });

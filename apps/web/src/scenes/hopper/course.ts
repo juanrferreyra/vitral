@@ -1,5 +1,6 @@
 import type { Vec2 } from '@vitral/shared/geometry';
 import { seededRandom } from '../random';
+import { starsOf, type Star } from './play';
 import { buildScript, CELEBRATION, platformEdge, poseAt, type HopperScript, type Pose } from './script';
 
 /** Los obstáculos de una visita aparecen este tiempo antes de que llegue el personaje, salvo que la pantalla siga ocupada. */
@@ -33,6 +34,8 @@ export interface Lap {
   /** Cuándo se ven los obstáculos de cada visita (mismo índice que `script.visits`). */
   spans: Span[];
   flag: Span;
+  /** Estrellas en el aire: se van al rato de que el personaje deja la pantalla, aunque nadie las haya agarrado. */
+  stars: (Star & { span: Span })[];
 }
 
 export interface CourseOptions {
@@ -187,13 +190,18 @@ export function buildCourse({ screens, closed, scale, seed }: CourseOptions) {
     let found = done.get(index);
     if (!found) {
       const script = scriptOf(index);
+      const spans = script.visits.map((_, visit) => ({ appear: appearOf({ lap: index, visit }), vanish: vanishOf({ lap: index, visit }) }));
       found = {
         index,
         start: startOf(index),
         script,
-        spans: script.visits.map((_, visit) => ({ appear: appearOf({ lap: index, visit }), vanish: vanishOf({ lap: index, visit }) })),
+        spans,
         // La bandera aparece al empezar la vuelta, así se ve adónde va, y se muda a la meta siguiente al terminar el festejo.
         flag: { appear: startOf(index), vanish: startOf(index + 1) + FADE },
+        stars: starsOf(script).map((star) => {
+          const { appear, vanish } = spans[star.visit]!;
+          return { ...star, span: { appear, vanish: Math.min(vanish, startOf(index) + script.visits[star.visit]!.takeoff + LINGER) } };
+        }),
       };
       done.set(index, found);
     }

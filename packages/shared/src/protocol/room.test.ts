@@ -9,7 +9,7 @@ import {
   type Content,
   type RoomState,
 } from './messages';
-import { MAX_TAPS, MAX_TAPS_PER_DEVICE, PLAY_LEAD_MS, TAP_INTERVAL_MS, TAP_LEAD_MS, TAP_WINDOW_S, applyMessage, createRoom, disconnect } from './room';
+import { MAX_TAPS, MAX_TAPS_PER_DEVICE, PLAY_LEAD_MS, TAP_INTERVAL_MS, TAP_LEAD_MS, TAP_WINDOWS, applyMessage, createRoom, disconnect } from './room';
 import { screenHomography } from './screen';
 
 const phoneViewport = { width: 390, height: 844, dpr: 3 };
@@ -238,6 +238,7 @@ describe('reproducción', () => {
     path: { points: [{ x: 0, y: 0 }, { x: 1, y: 0 }], closed: false },
     scale: 0.2,
     screens: [],
+    owners: [],
   };
   const located = { status: 'ok' as const, markers: 4, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
 
@@ -262,7 +263,7 @@ describe('reproducción', () => {
   });
 
   it('ignora los toques sin una escena interactiva en marcha, de quien no muestra la escena y las ráfagas', () => {
-    const otherScene = racingRoom({ ...race, id: 'hopper' });
+    const otherScene = racingRoom({ ...race, id: 'river' });
     const paused = at(racingRoom(), juan, { type: 'pause' }, 15_000);
     const firstTap = at(racingRoom(), ana, { type: 'tap' }, 20_000);
     const burst = at(firstTap, ana, { type: 'tap' }, 20_000 + TAP_INTERVAL_MS / 2);
@@ -307,11 +308,23 @@ describe('reproducción', () => {
 
   it('olvida los toques más viejos que la ventana y todos al cambiar de contenido', () => {
     const early = at(racingRoom(), ana, { type: 'tap' }, 20_000);
-    const muchLater = at(early, luz, { type: 'tap' }, 20_000 + (TAP_WINDOW_S + 1) * 1000);
+    const muchLater = at(early, luz, { type: 'tap' }, 20_000 + (TAP_WINDOWS.get('grandprix')! + 1) * 1000);
     const otherRace = at(early, juan, { type: 'setContent', content: { ...race, seed: 8 } }, 30_000);
 
     expect(muchLater.taps?.map((tap) => tap.device)).toEqual([muchLater.devices.find((d) => d.id === luz)!.number]);
     expect(otherRace.taps).toBeUndefined();
+  });
+
+  it('en el Saltarín guarda los toques menos tiempo que en el Gran Premio, y en una escena desconocida no los guarda', () => {
+    const hopper = racingRoom({ ...race, id: 'hopper' });
+    const early = at(hopper, ana, { type: 'tap' }, 20_000);
+    const afterHopperWindow = at(early, luz, { type: 'tap' }, 20_000 + (TAP_WINDOWS.get('hopper')! + 1) * 1000);
+    const constructorScene = racingRoom({ ...race, id: 'constructor' });
+
+    expect(TAP_WINDOWS.get('hopper')).toBeLessThan(TAP_WINDOWS.get('grandprix')!);
+    expect(at(constructorScene, ana, { type: 'tap' }, 20_000).taps ?? []).toEqual([]);
+    expect(early.taps).toHaveLength(1);
+    expect(afterHopperWindow.taps?.map((tap) => tap.device)).toEqual([afterHopperWindow.devices.find((d) => d.id === luz)!.number]);
   });
 
   it('no acepta contenido antes de calibrar', () => {
