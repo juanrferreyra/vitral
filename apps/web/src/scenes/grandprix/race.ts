@@ -96,6 +96,11 @@ export interface CarPose {
   /** Vueltas completas desde la largada (negativo en la grilla). */
   lap: number;
   braking: boolean;
+  /** Distancia recorrida y velocidad (por segundo): con eso ruedan las gomas. */
+  distance: number;
+  speed: number;
+  /** Cuánto doblan las ruedas delanteras (radianes, con el mismo signo que el giro del auto). */
+  steer: number;
 }
 
 /** Satura sin funciones trascendentes: 0 en 0, tiende a ±1. */
@@ -561,11 +566,18 @@ export function carAt(race: Race, car: number, t: number): CarPose {
     const progress = (t - spin.start) / (spin.end - spin.start);
     heading += 2 * Math.PI * (1 - (1 - progress) * (1 - progress));
   }
+  // Las ruedas apuntan hacia donde va a estar la trompa un poco más adelante: es lo que gira la pista en ese tramo.
+  const ahead = trackAt(race.track, now.s + race.carLength * 0.8);
+  let bend = Math.atan2(ahead.nx, -ahead.ny) - Math.atan2(along.nx, -along.ny);
+  bend -= 2 * Math.PI * Math.round(bend / (2 * Math.PI));
   return {
     position,
     heading,
     lap: Math.floor((now.s - race.startS) / race.track.length),
     braking: speedNow > 0 && speedSoon < speedNow * 0.995,
+    distance: now.s,
+    speed: speedNow / DT,
+    steer: spin ? 0 : Math.max(-0.45, Math.min(0.45, bend * 2.2)),
   };
 }
 

@@ -13,6 +13,15 @@ const ROAD_HALF_WIDTH = 0.11;
 const KERB_WIDTH = 0.018;
 const RETURN_OFFSET = 0.2;
 const MAX_SMOOTHING_PASSES = 6;
+/** Chicanas: largo, cuánto se corre la pista de costado, y lo que tiene que medir una recta para tener una. */
+const CHICANE_LENGTH = 1;
+const CHICANE_SHIFT = 1.6;
+const CHICANE_RUN_UP = 0.35;
+const MAX_CHICANES = 2;
+/** Una recta, para las chicanas: radio de curva mayor que esto (en `scale`). */
+const STRAIGHT_RADIUS = 3.5;
+/** Tramo alrededor de la largada sin chicanas: ahí están la grilla y la recta principal. */
+const START_CLEAR = 0.7;
 
 /** Circuito cerrado muestreado a distancias iguales. */
 export interface Track {
@@ -30,6 +39,8 @@ export interface Track {
   step: number;
   halfWidth: number;
   kerbWidth: number;
+  /** Muestra del medio de cada chicana agregada en las rectas largas. */
+  chicanes: number[];
 }
 
 const distance = (a: Vec2, b: Vec2) => {
@@ -166,16 +177,9 @@ function outAndBack(centers: Vec2[], scale: number): Vec2[] {
   return [...outward, ...cap(last, 1, 1).slice(0, -1), ...back, ...cap(0, -1, -1).slice(0, -1)];
 }
 
-/** Circuito para el camino de la escena, o null si es demasiado chico para correr (pantallas superpuestas). */
-export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: number): Track | null {
-  const dense = path.closed ? spline(path.points, true, 24) : spline(outAndBack(path.points.slice(1, -1), scale), true, 2);
-  const count = TRACK_SAMPLES;
-  const points = resample(dense, true, count);
-  let length = 0;
-  for (let i = 0; i < count; i++) length += distance(points[i]!, points[(i + 1) % count]!);
-  if (!(length > scale)) return null;
-
-  const normals = normalsOf(points, true);
+/** Curvatura sin signo y con signo, suavizadas, de un circuito cerrado equiespaciado. */
+function bending(points: Vec2[]): { curvature: Float64Array; turn: Float64Array } {
+  const count = points.length;
   const at = (i: number) => ((i % count) + count) % count;
   // La normal es el avance girado en sentido horario: un giro antihorario (producto cruz positivo) tiene el centro del
   // lado opuesto a la normal.
@@ -198,6 +202,103 @@ export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: num
     curvature[i] = sum / (2 * smoothing + 1);
     turn[i] = signed / (2 * smoothing + 1);
   }
+  return { curvature, turn };
+}
+
+/**
+ * Chicanas en las rectas más largas: la pista se corre de costado y vuelve (izquierda-derecha-izquierda o al revés),
+ * hacia el lado donde no se acerca a otro tramo. Obligan a frenar en medio de la recta, donde se arman los ataques.
+ */
+function addChicanes(points: Vec2[], scale: number): { points: Vec2[]; middles: Vec2[] } {
+  const count = points.length;
+  const at = (i: number) => ((i % count) + count) % count;
+  let length = 0;
+  for (let i = 0; i < count; i++) length += distance(points[i]!, points[at(i + 1)]!);
+  const step = length / count;
+  const span = Math.round((CHICANE_LENGTH * scale) / step);
+  const runUp = Math.round((CHICANE_RUN_UP * scale) / step);
+  const startClear = Math.round((START_CLEAR * scale) / step);
+  const { curvature } = bending(points);
+  const straight = Array.from(curvature, (k) => k * STRAIGHT_RADIUS * scale < 1);
+
+  // Tramos rectos (sin dar la vuelta por la largada, que queda libre de todos modos), de más largo a más corto.
+  const runs: { from: number; to: number }[] = [];
+  for (let i = startClear; i < count - startClear; i++) {
+    if (!straight[i]) continue;
+    let j = i;
+    while (j + 1 < count - startClear && straight[j + 1]) j++;
+    if (j - i + 1 >= span + 2 * runUp) runs.push({ from: i, to: j });
+    i = j;
+  }
+  runs.sort((a, b) => b.to - b.from - (a.to - a.from) || a.from - b.from);
+
+  const normals = normalsOf(points, true);
+  const halfWidth = ROAD_HALF_WIDTH * scale;
+  const shift = CHICANE_SHIFT * halfWidth;
+  // Lejos de todo otro tramo: dos anchos de pista, pianos y la grava que se pone afuera de las curvas.
+  const room = 2 * halfWidth + 2 * KERB_WIDTH * scale + 0.1 * scale;
+  const window = Math.round((shift + room) / step) + span;
+  const bump = (k: number) => {
+    const u = k / span;
+    return 16 * u * u * (1 - u) * (1 - u);
+  };
+  const shifted = points.slice();
+  const middles: Vec2[] = [];
+  for (const run of runs) {
+    if (middles.length >= MAX_CHICANES) break;
+    const first = run.from + Math.round((run.to - run.from - span) / 2);
+    for (const side of [1, -1]) {
+      const moved = Array.from({ length: span + 1 }, (_, k) => {
+        const p = points[first + k]!;
+        const n = normals[first + k]!;
+        return { x: p.x + n.x * side * shift * bump(k), y: p.y + n.y * side * shift * bump(k) };
+      });
+      const fits = moved.every((p, k) => {
+        for (let i = 0; i < count; i++) {
+          const apart = Math.abs(i - (first + k));
+          if (Math.min(apart, count - apart) <= window) continue;
+          if (distance(p, shifted[i]!) < room) return false;
+        }
+        return true;
+      });
+      if (!fits) continue;
+      moved.forEach((p, k) => (shifted[first + k] = p));
+      middles.push(moved[Math.round(span / 2)]!);
+      break;
+    }
+  }
+  return { points: middles.length ? resample(shifted, true, count) : points, middles };
+}
+
+/** Circuito para el camino de la escena, o null si es demasiado chico para correr (pantallas superpuestas). */
+export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: number): Track | null {
+  const dense = path.closed ? spline(path.points, true, 24) : spline(outAndBack(path.points.slice(1, -1), scale), true, 2);
+  const count = TRACK_SAMPLES;
+  const { points, middles } = addChicanes(resample(dense, true, count), scale);
+  let length = 0;
+  for (let i = 0; i < count; i++) length += distance(points[i]!, points[(i + 1) % count]!);
+  if (!(length > scale)) return null;
+
+  const normals = normalsOf(points, true);
+  const { curvature, turn } = bending(points);
+  // El suavizado es por muestras, y en un circuito largo cada muestra abarca más: se comería una curva tan corta como
+  // la chicana y los autos la pasarían casi a fondo. Se le pone como piso la curvatura del medio de su forma.
+  const step = length / count;
+  const chicaneBend = (16 * CHICANE_SHIFT * ROAD_HALF_WIDTH) / (CHICANE_LENGTH * CHICANE_LENGTH * scale);
+  const reach = Math.round((CHICANE_LENGTH * scale) / (2 * step));
+  const chicanes = middles.map((middle) => {
+    let nearest = 0;
+    let best = Infinity;
+    for (let i = 0; i < count; i++) {
+      const [dx, dy] = [points[i]!.x - middle.x, points[i]!.y - middle.y];
+      if (dx * dx + dy * dy < best) [nearest, best] = [i, dx * dx + dy * dy];
+    }
+    for (let k = -reach; k <= reach; k++) {
+      const i = (((nearest + k) % count) + count) % count;
+      curvature[i] = Math.max(curvature[i]!, chicaneBend);
+    }
+    return nearest;
+  });
 
   return {
     x: Float64Array.from(points, (p) => p.x),
@@ -211,6 +312,7 @@ export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: num
     step: length / count,
     halfWidth: ROAD_HALF_WIDTH * scale,
     kerbWidth: KERB_WIDTH * scale,
+    chicanes,
   };
 }
 

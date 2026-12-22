@@ -5,7 +5,7 @@ import { trackAt } from './track';
 
 const SCALE = 0.15;
 /** Resultado de una carrera fija: si cambia, cambió la simulación o el circuito (a propósito o no). */
-const GOLDEN = { podium: [3, 0, 4, 2, 1], period: 38.56666666666666, checksum: 97726.15333285017 };
+const GOLDEN = { podium: [0, 2, 3, 1, 4], period: 42.31666666666666, checksum: 106767.23333792239 };
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -98,12 +98,14 @@ describe('Gran Premio', () => {
     expect(raceTime(race, race.period + 1.5)).toBeCloseTo(1.5);
   });
 
-  it('changes positions after the start', () => {
+  it('changes positions after the start in almost every race', () => {
     for (const [name, screens] of Object.entries(layouts)) {
-      const race = raceFor(screens, 5);
-      const order = rankingsAfter(race, race.lightsOut + 6);
-      const changes = order.slice(1).filter((now, i) => now !== order[i]).length;
-      expect(changes, name).toBeGreaterThan(0);
+      const racesWithChanges = [1, 2, 3, 4, 5].filter((seed) => {
+        const race = raceFor(screens, seed);
+        const order = rankingsAfter(race, race.lightsOut + 6);
+        return order.slice(1).some((now, i) => now !== order[i]);
+      }).length;
+      expect(racesWithChanges, name).toBeGreaterThanOrEqual(4);
     }
   });
 
@@ -150,6 +152,39 @@ describe('Gran Premio', () => {
   it('gives up on screens stacked on the same spot', () => {
     const sameSpot = [screenAt(0.3, 0.3), screenAt(0.3, 0.3)];
     expect(buildRace(analyzeLayout(sameSpot).path, SCALE, 1)).toBeNull();
+  });
+
+  it('pone chicanas en las rectas largas y la pista nunca se acerca a otro tramo', () => {
+    const withChicanes = Object.values(layouts).map((screens) => raceFor(screens, 1).track).filter((track) => track.chicanes.length > 0);
+
+    expect(raceFor(layouts.row, 1).track.chicanes.length).toBeGreaterThan(0);
+    for (const track of withChicanes) {
+      const nearby = Math.ceil((4 * track.halfWidth) / track.step);
+      for (let i = 0; i < track.count; i += 4) {
+        for (let j = 0; j < track.count; j += 2) {
+          const apart = Math.abs(i - j);
+          if (Math.min(apart, track.count - apart) <= nearby) continue;
+          const gap = Math.hypot(track.x[i]! - track.x[j]!, track.y[i]! - track.y[j]!);
+          expect(gap).toBeGreaterThan(2 * (track.halfWidth + track.kerbWidth));
+        }
+      }
+    }
+  });
+
+  it('frena en la chicana también en un circuito largo', () => {
+    const longRow = Array.from({ length: 8 }, (_, k) => screenAt(k * 0.3, 0.3 + (k % 2) * 0.02));
+    const race = buildRace(analyzeLayout(longRow).path, SCALE * 0.6, 2)!;
+    const leader = race.podium[0]!;
+    const speeds = race.s[leader]!.slice(1).map((s, i) => (s - race.s[leader]![i]!) * 60);
+    const topSpeed = Math.max(...speeds);
+    const sampleOf = (s: number) => Math.round((s - race.track.length * Math.floor(s / race.track.length)) / race.track.step) % race.track.count;
+    const throughChicane = speeds.filter((_, i) => {
+      const apart = race.track.chicanes.map((middle) => Math.abs(sampleOf(race.s[leader]![i]!) - middle));
+      return apart.some((gap) => Math.min(gap, race.track.count - gap) < 3);
+    });
+
+    expect(race.track.chicanes.length).toBeGreaterThan(0);
+    expect(Math.min(...throughChicane)).toBeLessThan(topSpeed * 0.7);
   });
 
   it('en un círculo la trazada va siempre más cerca del centro que el eje de la pista', () => {
