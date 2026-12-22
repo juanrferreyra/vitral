@@ -59,9 +59,18 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Los videos de demo no se versionan: se generan acá, antes del build que copia public/ a dist/.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - run: scripts/generate-videos.sh
+      # Los videos de demo no se versionan: se generan acá, antes del build que copia public/ a dist/. Se guardan en
+      # caché según el script que los genera: instalar ffmpeg depende de los mirrors de apt, que a veces se cuelgan.
+      - id: videos
+        uses: actions/cache@v6
+        with:
+          path: apps/web/public/videos
+          key: videos-${{ hashFiles('scripts/generate-videos.sh') }}
+      - if: steps.videos.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - if: steps.videos.outputs.cache-hit != 'true'
+        run: scripts/generate-videos.sh
       - run: pnpm --filter @vitral/web build
         env:
           VITE_ROOMS_URL: ${{ vars.ROOMS_URL }}
