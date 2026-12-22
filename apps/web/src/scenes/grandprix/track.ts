@@ -41,6 +41,11 @@ export interface Track {
   kerbWidth: number;
   /** Muestra del medio de cada chicana agregada en las rectas largas. */
   chicanes: number[];
+  /**
+   * Cruce de un circuito en forma de 8, o null: el tablero del puente (de `from` a `to`) y las distancias sobre el
+   * circuito donde se cruzan el tramo de abajo y el de arriba.
+   */
+  bridge: { from: number; to: number; under: number; over: number } | null;
 }
 
 const distance = (a: Vec2, b: Vec2) => {
@@ -147,9 +152,10 @@ function quarterArc(center: Vec2, from: Vec2, to: Vec2, radius: number): Vec2[] 
 
 /**
  * Pantallas en fila o dispersas: ida por un costado del camino, horquilla en la última pantalla y vuelta por el otro
- * costado. Así cada pantalla ve pasar autos en los dos sentidos y la carrera puede dar vueltas.
+ * costado. Así cada pantalla ve pasar autos en los dos sentidos y la carrera puede dar vueltas. Con `cross`, las dos
+ * manos se cruzan a mitad de camino (un 8 con puente): en la segunda mitad las curvas giran para el otro lado.
  */
-function outAndBack(centers: Vec2[], scale: number): Vec2[] {
+function outAndBack(centers: Vec2[], scale: number, cross: boolean): Vec2[] | null {
   const halfWidth = ROAD_HALF_WIDTH * scale;
   // Las dos manos necesitan lugar: el borde de adentro de cada curva tiene radio (radio del camino − separación).
   // Si el camino dobla muy cerrado, se suaviza hasta que entren sin plegarse ni tocarse.
@@ -164,6 +170,23 @@ function outAndBack(centers: Vec2[], scale: number): Vec2[] {
   const offset = Math.max(1.35 * halfWidth, Math.min(RETURN_OFFSET * scale, radius - 1.2 * halfWidth));
   const normals = normalsOf(points, false);
   const shifted = (i: number, side: number): Vec2 => ({ x: points[i]!.x + normals[i]!.x * offset * side, y: points[i]!.y + normals[i]!.y * offset * side });
+  const last = points.length - 1;
+  // El cruce pasa de un costado al otro con un escalón suave (polinomio: operaciones exactas), de curvatura máxima
+  // 12·offset/D² en un largo D. Con D ≥ √(12·offset·scale) el radio no baja de `scale`: se pasa a fondo, sin sumar
+  // curvas lentas donde equivocarse justo sobre el puente.
+  let half = 0;
+  const middle = Math.round(last / 2);
+  if (cross) {
+    let length = 0;
+    for (let i = 0; i < last; i++) length += distance(points[i]!, points[i + 1]!);
+    half = Math.max(1, Math.round(Math.max(2.5 * offset, Math.sqrt(12 * offset * scale) / 2) / (length / last)));
+    if (middle - half < 4 || middle + half > last - 4) return null;
+  }
+  const side = (i: number) => {
+    if (!cross) return 1;
+    const u = Math.max(0, Math.min(1, (i - (middle - half)) / (2 * half)));
+    return 1 - 2 * u * u * (3 - 2 * u);
+  };
   const cap = (i: number, forward: number, from: number): Vec2[] => {
     const n = normals[i]!;
     const start = { x: n.x * from, y: n.y * from };
@@ -171,10 +194,9 @@ function outAndBack(centers: Vec2[], scale: number): Vec2[] {
     const ahead = { x: -n.y * forward, y: n.x * forward };
     return [...quarterArc(points[i]!, start, ahead, offset), ...quarterArc(points[i]!, ahead, { x: -start.x, y: -start.y }, offset)];
   };
-  const last = points.length - 1;
-  const outward = points.map((_, i) => shifted(i, 1));
-  const back = points.map((_, i) => shifted(i, -1)).reverse();
-  return [...outward, ...cap(last, 1, 1).slice(0, -1), ...back, ...cap(0, -1, -1).slice(0, -1)];
+  const outward = points.map((_, i) => shifted(i, side(i)));
+  const back = points.map((_, i) => shifted(i, -side(i))).reverse();
+  return [...outward, ...cap(last, 1, side(last)).slice(0, -1), ...back, ...cap(0, -1, -1).slice(0, -1)];
 }
 
 /** Curvatura sin signo y con signo, suavizadas, de un circuito cerrado equiespaciado. */
@@ -270,17 +292,88 @@ function addChicanes(points: Vec2[], scale: number): { points: Vec2[]; middles: 
   return { points: middles.length ? resample(shifted, true, count) : points, middles };
 }
 
+/**
+ * Dónde se cruza un circuito consigo mismo: el par de muestras lejanas sobre el circuito más cercano en el plano, si
+ * ese es el único lugar donde dos tramos se acercan. Devuelve null si no se cruza o si se toca en otro lado.
+ */
+function soleCrossing(points: Vec2[], scale: number): { under: number; over: number } | null {
+  const count = points.length;
+  const halfWidth = ROAD_HALF_WIDTH * scale;
+  const room = 2 * (halfWidth + KERB_WIDTH * scale);
+  let length = 0;
+  for (let i = 0; i < count; i++) length += distance(points[i]!, points[(i + 1) % count]!);
+  const step = length / count;
+  const nearby = Math.ceil((4 * halfWidth) / step);
+  let best = { under: -1, over: -1, gap: Infinity };
+  for (let i = 0; i < count; i++) {
+    for (let j = i + nearby + 1; j < count; j++) {
+      if (count - (j - i) <= nearby) continue;
+      const gap = distance(points[i]!, points[j]!);
+      if (gap < best.gap) best = { under: i, over: j, gap };
+    }
+  }
+  if (best.gap > halfWidth) return null;
+  // Fuera de la zona del cruce, ningún otro par puede quedar más cerca que dos medios anchos y sus pianos.
+  const zone = Math.ceil((6 * halfWidth) / step);
+  const inZone = (i: number, center: number) => {
+    const apart = Math.abs(i - center);
+    return Math.min(apart, count - apart) <= zone;
+  };
+  for (let i = 0; i < count; i++) {
+    for (let j = i + nearby + 1; j < count; j++) {
+      if (count - (j - i) <= nearby) continue;
+      const crossingPair = (inZone(i, best.under) && inZone(j, best.over)) || (inZone(i, best.over) && inZone(j, best.under));
+      if (!crossingPair && distance(points[i]!, points[j]!) < room) return null;
+    }
+  }
+  return { under: best.under, over: best.over };
+}
+
+/** Tablero del puente sobre el tramo de arriba: tan largo como para cubrir el ancho del otro tramo con su ángulo. */
+function bridgeOver(points: Vec2[], crossing: { under: number; over: number }, scale: number): NonNullable<Track['bridge']> {
+  const count = points.length;
+  let length = 0;
+  for (let i = 0; i < count; i++) length += distance(points[i]!, points[(i + 1) % count]!);
+  const step = length / count;
+  const direction = (i: number) => {
+    const [a, b] = [points[(i - 1 + count) % count]!, points[(i + 1) % count]!];
+    const d = distance(a, b) || 1;
+    return { x: (b.x - a.x) / d, y: (b.y - a.y) / d };
+  };
+  const [under, over] = [direction(crossing.under), direction(crossing.over)];
+  const sine = Math.abs(under.x * over.y - under.y * over.x);
+  const edge = (ROAD_HALF_WIDTH + KERB_WIDTH) * scale;
+  const reach = edge / Math.max(sine, 0.3) + ROAD_HALF_WIDTH * scale;
+  return { from: crossing.over * step - reach, to: crossing.over * step + reach, under: crossing.under * step, over: crossing.over * step };
+}
+
 /** Circuito para el camino de la escena, o null si es demasiado chico para correr (pantallas superpuestas). */
 export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: number): Track | null {
-  const dense = path.closed ? spline(path.points, true, 24) : spline(outAndBack(path.points.slice(1, -1), scale), true, 2);
   const count = TRACK_SAMPLES;
-  const { points, middles } = addChicanes(resample(dense, true, count), scale);
+  const sampled = (control: Vec2[]) => resample(spline(control, true, 2), true, count);
+  const plain = () => {
+    const base = path.closed ? resample(spline(path.points, true, 24), true, count) : sampled(outAndBack(path.points.slice(1, -1), scale, false)!);
+    return { ...addChicanes(base, scale), crossing: null };
+  };
+  // Un 8 si entra limpio, también después de las chicanas (remuestrean el circuito: el cruce se vuelve a buscar sobre
+  // las muestras finales); si no, la ida y vuelta de siempre, que nunca se cruza a nivel sin puente.
+  const eight = () => {
+    if (path.closed) return null;
+    const control = outAndBack(path.points.slice(1, -1), scale, true);
+    const base = control && sampled(control);
+    if (!base || !soleCrossing(base, scale)) return null;
+    const withChicanes = addChicanes(base, scale);
+    const crossing = soleCrossing(withChicanes.points, scale);
+    return crossing && { ...withChicanes, crossing };
+  };
+  const { points, middles, crossing } = eight() ?? plain();
   let length = 0;
   for (let i = 0; i < count; i++) length += distance(points[i]!, points[(i + 1) % count]!);
   if (!(length > scale)) return null;
 
   const normals = normalsOf(points, true);
   const { curvature, turn } = bending(points);
+  const bridge = crossing && bridgeOver(points, crossing, scale);
   // El suavizado es por muestras, y en un circuito largo cada muestra abarca más: se comería una curva tan corta como
   // la chicana y los autos la pasarían casi a fondo. Se le pone como piso la curvatura del medio de su forma.
   const step = length / count;
@@ -313,6 +406,7 @@ export function buildTrack(path: { points: Vec2[]; closed: boolean }, scale: num
     halfWidth: ROAD_HALF_WIDTH * scale,
     kerbWidth: KERB_WIDTH * scale,
     chicanes,
+    bridge,
   };
 }
 

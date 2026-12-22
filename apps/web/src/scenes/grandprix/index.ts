@@ -6,7 +6,7 @@ import type { Layer } from '../../render/warpedRenderer';
 import { circle, ColoredShapes, material, node, polygon, rect, sceneBuilder } from '../draw';
 import { seededRandom } from '../random';
 import { buildEnvironment, SUN } from './environment';
-import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, raceTime, standings } from './race';
+import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, raceTime, standings, type Incident } from './race';
 import { trackAt } from './track';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
@@ -25,6 +25,8 @@ const SMOKE_SECONDS = 0.9;
 const SKID_SECONDS = 0.6;
 const SKID_OPACITY = 0.55;
 const SHADOW_OPACITY = 0.28;
+/** Lo que se suma al orden de dibujo de lo que va por arriba del puente, para quedar encima del tablero. */
+const OVER_BRIDGE = 1_000_000;
 const CONTACT_SPARKS = 8;
 const SPARK_SECONDS = 0.45;
 
@@ -242,6 +244,12 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     x: pose.position.x - Math.sin(pose.heading) * lateral,
     y: pose.position.y + Math.cos(pose.heading) * lateral,
   });
+  const bridge = track.bridge;
+  const onBridge = (distance: number) => {
+    if (!bridge) return false;
+    const s = distance - track.length * Math.floor(distance / track.length);
+    return s > bridge.from - race.carLength && s < bridge.to + race.carLength;
+  };
   const skids = race.incidents.map((incident) => {
     const strips = new ColoredShapes();
     const steps = 10;
@@ -253,10 +261,12 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       }
     }
     const mesh = add(root, strips.mesh());
+    if (onBridge(carAt(race, incident.car, incident.start + length / 2).distance)) mesh.renderOrder += OVER_BRIDGE;
     return { incident, mesh, skidMaterial: mesh.material as THREE.MeshBasicMaterial, steps, length };
   });
 
   const winnerRing = add(root, new THREE.Mesh(new THREE.RingGeometry(race.carLength * 0.62, race.carLength * 0.75, 40), material('#ffd23f', 0)));
+  const ringOrder = winnerRing.renderOrder;
   // La sombra gira con la silueta del auto, pero cae siempre hacia el mismo lado: el del sol.
   const sun = { x: SUN.x * 0.13 * race.carLength, y: SUN.y * 0.13 * race.carLength };
   const shadows = Array.from({ length: CARS }, () => add(root, carShadow(race.carLength, race.carWidth)));
@@ -271,10 +281,21 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       if (paint && !ownOpacity.has(paint)) materials.push(paint);
     });
     const brake = add(car, new THREE.Mesh(rect(-0.6 * race.carLength, -0.16 * race.carWidth, -0.5 * race.carLength, 0.16 * race.carWidth), material('#ff2a2a')));
-    return { car, materials, opacities: materials.map((m) => m.opacity), brake, steering, treads };
+    const parts: THREE.Object3D[] = [shadows[i]!];
+    car.traverse((part) => parts.push(part));
+    return { car, materials, opacities: materials.map((m) => m.opacity), brake, steering, treads, parts, baseOrders: parts.map((part) => part.renderOrder) };
   });
 
-  const smoke = Array.from({ length: race.incidents.length * SMOKE_PUFFS }, () => add(root, circle(race.carWidth, '#d9dadc', 0, 0, 0)));
+  const puffBorn = (incident: Incident, puff: number) =>
+    incident.start + (puff * (incident.kind === 'spin' ? incident.end - incident.start : SKID_SECONDS)) / SMOKE_PUFFS;
+  // El humo y las chispas de algo que pasa sobre el puente también van arriba del tablero; lo de abajo queda tapado.
+  const overBridge = <T extends THREE.Object3D>(mesh: T, time: number, car: number): T => {
+    if (onBridge(carAt(race, car, time).distance)) mesh.renderOrder += OVER_BRIDGE;
+    return mesh;
+  };
+  const smoke = race.incidents.flatMap((incident) =>
+    Array.from({ length: SMOKE_PUFFS }, (_, puff) => overBridge(add(root, circle(race.carWidth, '#d9dadc', 0, 0, 0)), puffBorn(incident, puff), incident.car)),
+  );
 
   const contacts = race.incidents.flatMap((incident) => {
     if (incident.other === undefined) return [];
@@ -283,12 +304,39 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     const sparks = Array.from({ length: CONTACT_SPARKS }, (_, k) => {
       const angle = (k / CONTACT_SPARKS) * Math.PI * 2 + random() * 0.6;
       const speed = (0.6 + random() * 0.8) * race.carLength * 2.2;
-      const mesh = add(root, circle(race.carWidth * 0.14, k % 2 ? '#ffd23f' : '#fff6d5'));
+      const mesh = overBridge(add(root, circle(race.carWidth * 0.14, k % 2 ? '#ffd23f' : '#fff6d5')), incident.start, incident.car);
       mesh.visible = false;
       return { mesh, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed };
     });
     return [{ time: incident.start, at, sparks }];
   });
+
+  // Puente del 8: se agrega después de los autos, el humo y las chispas, así tapa lo que pasa por abajo; lo de arriba se sube
+  // por encima del tablero en cada cuadro.
+  if (bridge) {
+    const deck = new ColoredShapes();
+    const deckShadow = new ColoredShapes();
+    const steps = Math.max(4, Math.ceil((bridge.to - bridge.from) / track.step));
+    const width = track.halfWidth + kerb;
+    const rail = 0.012 * S;
+    const drop = { x: SUN.x * 0.05 * S, y: SUN.y * 0.05 * S };
+    const lowered = (p: Vec2) => ({ x: p.x + drop.x, y: p.y + drop.y });
+    for (let k = 0; k < steps; k++) {
+      const [a, b] = [trackAt(track, bridge.from + ((bridge.to - bridge.from) * k) / steps), trackAt(track, bridge.from + ((bridge.to - bridge.from) * (k + 1)) / steps)];
+      const band = (l0: number, l1: number) => [offset(a, l0), offset(b, l0), offset(b, l1), offset(a, l1)];
+      deckShadow.quad(band(-width, width).map(lowered), '#000000');
+      deck.quad(band(-width, width), '#4b505b');
+      deck.quad(band(-width, rail - width), '#d5d9e0');
+      deck.quad(band(width - rail, width), '#d5d9e0');
+    }
+    // Juntas de dilatación en las cabeceras: marcan dónde empieza el puente.
+    for (const [at, toward] of [[bridge.from, 1], [bridge.to, -1]] as const) {
+      const [a, b] = [trackAt(track, at), trackAt(track, at + toward * rail * 1.5)];
+      deck.quad([offset(a, -width), offset(b, -width), offset(b, width), offset(a, width)], '#2b2e35');
+    }
+    add(root, deckShadow.mesh()).material.opacity = 0.3;
+    add(root, deck.mesh());
+  }
 
   const confettiPositions = new Float32Array(CONFETTI * 3);
   const confettiColors = new Float32Array(CONFETTI * 3);
@@ -339,8 +387,10 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       // Aparecen en la grilla al empezar y se desvanecen al final, antes de volver a empezar.
       const fade = Math.min(1, t / 0.4, (race.period - t) / 0.7);
 
-      cars.forEach(({ car, materials, opacities, brake, steering, treads }, i) => {
+      cars.forEach(({ car, materials, opacities, brake, steering, treads, parts, baseOrders }, i) => {
         const pose = carAt(race, i, t);
+        const lift = onBridge(pose.distance) ? OVER_BRIDGE : 0;
+        parts.forEach((part, k) => (part.renderOrder = baseOrders[k]! + lift));
         car.position.set(pose.position.x, pose.position.y, 0);
         car.rotation.z = pose.heading;
         const shadow = shadows[i]!;
@@ -371,8 +421,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       race.incidents.forEach((incident, k) => {
         for (let puff = 0; puff < SMOKE_PUFFS; puff++) {
           // Al irse largo humea la frenada; en un trompo, todo el giro.
-          const smoking = incident.kind === 'spin' ? incident.end - incident.start : SKID_SECONDS;
-          const born = incident.start + (puff * smoking) / SMOKE_PUFFS;
+          const born = puffBorn(incident, puff);
           const age = t - born;
           const cloud = smoke[k * SMOKE_PUFFS + puff]!;
           cloud.visible = age >= 0 && age < SMOKE_SECONDS;
@@ -431,6 +480,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       if (winner !== undefined && sinceWin >= 0) {
         const pose = carAt(race, winner, t);
         winnerRing.position.set(pose.position.x, pose.position.y, 0);
+        winnerRing.renderOrder = ringOrder + (onBridge(pose.distance) ? OVER_BRIDGE : 0);
         winnerRing.scale.setScalar(1 + 0.12 * Math.sin(sinceWin * 8));
         ringMaterial.opacity = 0.9 * fade;
       } else ringMaterial.opacity = 0;

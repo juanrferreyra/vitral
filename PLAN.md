@@ -445,6 +445,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Control de volumen o silencio desde el director.
 - Gran Premio como carrera de verdad: pilotos con personalidad (velocidad en recta, agarre en curva, frenada, agresividad, desgaste), trazada ideal, rebufo, ataques y defensas, errores (irse largo) y trompos con motivo visible (pisar la grava o un toque rueda con rueda, con chispas) con humo y huellas, sonido de motor de F1 con efecto Doppler, luces de freno y tabla de posiciones con vuelta más rápida en el semáforo. ✅
 - Gran Premio: entorno (pasto cortado, grava en las curvas cerradas, tribuna con público que festeja, boxes por equipo, árboles, sombras con sol fijo), ruedas que doblan y gomas que ruedan, y chicanas en las rectas largas. ✅
+- Gran Premio: con pantallas en fila o dispersas, el circuito es un 8 con puente (si el cruce entra limpio), así en la segunda mitad las curvas giran para el otro lado. ✅
 - Saltarín como juego de plataformas: cada pantalla es un mundo (noche, atardecer, bosque, nieve, desierto, volcán) con montañas en paralaje y clima; personaje con vincha al viento, manos y caras; huecos grandes con resorte, cañón o portal, bajadas en tirolesa; pinches, bichos para pisar y monedas. Un "ding" al tocar "Estoy listo" confirma que hay sonido. ✅
 - Saltarín: plataformas móviles y contador de monedas.
 

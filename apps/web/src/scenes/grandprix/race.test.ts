@@ -5,7 +5,7 @@ import { trackAt } from './track';
 
 const SCALE = 0.15;
 /** Resultado de una carrera fija: si cambia, cambió la simulación o el circuito (a propósito o no). */
-const GOLDEN = { podium: [0, 2, 3, 1, 4], period: 42.31666666666666, checksum: 106767.23333792239 };
+const GOLDEN = { podium: [0, 3, 4, 2, 1], period: 42.516666666666666, checksum: 113011.25567601525 };
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -28,6 +28,18 @@ function raceFor(screens: Vec2[][], seed: number): Race {
   const race = buildRace(analyzeLayout(screens).path, SCALE, seed);
   if (!race) throw new Error('sin circuito');
   return race;
+}
+
+/** Si dos muestras del circuito son las dos manos que se cruzan en el puente del 8, donde sí pueden tocarse. */
+function crossingOnBridge(track: Race['track'], i: number, j: number): boolean {
+  if (!track.bridge) return false;
+  const zone = 6 * track.halfWidth;
+  const near = (sample: number, at: number) => {
+    const raw = sample * track.step - at;
+    return Math.abs(raw - track.length * Math.round(raw / track.length)) <= zone;
+  };
+  const { under, over } = track.bridge;
+  return (near(i, under) && near(j, over)) || (near(i, over) && near(j, under));
 }
 
 function alongTrack(race: Race, a: number, b: number): number {
@@ -130,7 +142,7 @@ describe('Gran Premio', () => {
     for (let i = 0; i < track.count; i += 4) {
       for (let j = 0; j < track.count; j += 2) {
         const apart = Math.abs(i - j);
-        if (Math.min(apart, track.count - apart) < track.count / 8) continue;
+        if (Math.min(apart, track.count - apart) < track.count / 8 || crossingOnBridge(track, i, j)) continue;
         expect(Math.hypot(track.x[i]! - track.x[j]!, track.y[i]! - track.y[j]!)).toBeGreaterThan(2 * roadWithKerbs);
       }
     }
@@ -163,12 +175,32 @@ describe('Gran Premio', () => {
       for (let i = 0; i < track.count; i += 4) {
         for (let j = 0; j < track.count; j += 2) {
           const apart = Math.abs(i - j);
-          if (Math.min(apart, track.count - apart) <= nearby) continue;
+          if (Math.min(apart, track.count - apart) <= nearby || crossingOnBridge(track, i, j)) continue;
           const gap = Math.hypot(track.x[i]! - track.x[j]!, track.y[i]! - track.y[j]!);
           expect(gap).toBeGreaterThan(2 * (track.halfWidth + track.kerbWidth));
         }
       }
     }
+  });
+
+  it('cruza las pantallas en fila con un 8 que se pasa a fondo y en la segunda mitad las curvas giran para el otro lado', () => {
+    const { track } = raceFor(layouts.row, 1);
+    const headingAt = (i: number) => Math.atan2(track.y[(i + 1) % track.count]! - track.y[i]!, track.x[(i + 1) % track.count]! - track.x[i]!);
+    let totalTurn = 0;
+    for (let i = 0; i < track.count; i++) {
+      const turn = headingAt((i + 1) % track.count) - headingAt(i);
+      totalTurn += Math.atan2(Math.sin(turn), Math.cos(turn));
+    }
+
+    const nearCrossing = Array.from(track.curvature).filter((_, i) => {
+      const raw = i * track.step - track.bridge!.over;
+      return Math.abs(raw - track.length * Math.round(raw / track.length)) < SCALE;
+    });
+
+    expect(track.bridge).not.toBeNull();
+    expect(Math.abs(totalTurn)).toBeLessThan(0.5);
+    expect(Math.max(...nearCrossing)).toBeLessThan(1.05 / SCALE);
+    expect(raceFor(layouts.ring, 1).track.bridge).toBeNull();
   });
 
   it('frena en la chicana también en un circuito largo', () => {
