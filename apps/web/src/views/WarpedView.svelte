@@ -12,7 +12,7 @@
   import { SyncedVideo } from '../playback/syncedVideo';
   import { imageLayer, videoLayer, type FramedLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
-  import { WarpedRenderer, type Layer } from '../render/warpedRenderer';
+  import { WarpedRenderer, type Layer, type TapHint } from '../render/warpedRenderer';
   import { sceneLayer } from '../scenes';
   import type { RoomClient } from '../net/roomClient.svelte';
 
@@ -54,6 +54,33 @@
   const savedMotion = $derived(JSON.stringify(me.motion ?? null));
   let homographyFrame = 0;
   let appliedAngle = 0;
+
+  const tapsKey = $derived(JSON.stringify(room.taps ?? []));
+  /** Se consulta cada tanto y no en cada cuadro: es un texto, no hace falta más. */
+  const HINT_INTERVAL_MS = 250;
+  let hint = $state<TapHint | null>(null);
+  let tapFlash = $state(0);
+  let flashing = $state(false);
+  const hintShown = $derived(!!homography && !moved && !failed && !blocked && !sensorsSilent);
+
+  $effect(() => {
+    // Si la pastilla desaparece a mitad del destello no llega animationend: que no vuelva a destellar al reaparecer.
+    if (!hintShown || !hint) flashing = false;
+  });
+
+  function refreshHint() {
+    const found = layer?.interaction?.hint(me.number, position()) ?? null;
+    // En pausa un toque no hace nada: que la pastilla no invite a tocar.
+    const next = found && !client.room?.playback?.playing ? { ...found, text: 'En pausa', enabled: false } : found;
+    if (JSON.stringify(next) !== JSON.stringify(hint)) hint = next;
+  }
+
+  function tap() {
+    if (!hintShown || !hint?.enabled || !client.room?.playback?.playing) return;
+    client.send({ type: 'tap' });
+    tapFlash++;
+    flashing = true;
+  }
 
   /** Qué sonidos de la escena caen en esta pantalla (ver SoundDirector). */
   let sound: SoundDirector | null = null;
@@ -149,6 +176,7 @@
     // Si la página se recargó durante la función, nadie tocó la pantalla para dar el permiso (iPhone lo exige). En una
     // compu no hay sensores que esperar, aunque el navegador también tenga el pedido de permiso.
     const touch = matchMedia('(pointer: coarse)').matches;
+    const hintTimer = setInterval(refreshHint, HINT_INTERVAL_MS);
     const silentTimer = touch && motionNeedsPermission() ? setTimeout(() => (sensorsSilent = !sensorsHeard), SILENT_SENSORS_MS) : undefined;
     renderer = new WarpedRenderer(canvas);
     renderer.setClock(position, () => {
@@ -164,6 +192,7 @@
     });
     return () => {
       stopMotion();
+      clearInterval(hintTimer);
       clearTimeout(silentTimer);
       clearTimeout(reportTimer);
       cancelAnimationFrame(homographyFrame);
@@ -183,7 +212,17 @@
       layer = buildLayer(content, room.framing ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 });
       renderer!.setLayer(layer);
       sound = layer?.audio ? new SoundDirector(layer.audio) : null;
+      layer?.interaction?.setTaps(JSON.parse(tapsKey));
+      refreshHint();
       applyHomography();
+    });
+  });
+
+  $effect(() => {
+    const taps = JSON.parse(tapsKey);
+    untrack(() => {
+      layer?.interaction?.setTaps(taps);
+      refreshHint();
     });
   });
 
@@ -234,7 +273,7 @@
   }}
 />
 
-<canvas bind:this={canvas} class="fill" class:hidden={!homography}></canvas>
+<canvas bind:this={canvas} class="fill" class:hidden={!homography} onpointerdown={tap}></canvas>
 
 {#if !homography}
   <main class="fill center lost">
@@ -254,6 +293,10 @@
   <button class="fill center unblock" onclick={() => video?.resume()}>Tocá para empezar</button>
 {:else if sensorsSilent}
   <button class="sensors" onclick={enableSensors}>Tocá para que siga los giros</button>
+{:else if hint}
+  {#key tapFlash}
+    <div class="hint" class:off={!hint.enabled} class:flash={flashing} style:--team={hint.color} onanimationend={() => (flashing = false)}>{hint.text}</div>
+  {/key}
 {/if}
 
 <style>
@@ -278,6 +321,33 @@
   }
   .moved {
     background: rgba(11, 13, 18, 0.78);
+  }
+  /* Chiquito y en un borde: la imagen compartida es lo importante. No recibe toques: toda la pantalla es el botón. */
+  .hint {
+    position: fixed;
+    left: 50%;
+    bottom: 0.6rem;
+    transform: translateX(-50%);
+    pointer-events: none;
+    font-size: 0.8rem;
+    font-weight: 700;
+    padding: 0.3rem 0.8rem;
+    border-radius: 999px;
+    color: #0b0d12;
+    background: var(--team);
+    opacity: 0.85;
+    white-space: nowrap;
+  }
+  .hint.off {
+    opacity: 0.35;
+  }
+  .hint.flash {
+    animation: flash 0.4s ease-out;
+  }
+  @keyframes flash {
+    from {
+      transform: translateX(-50%) scale(1.35);
+    }
   }
   .moved h2 {
     margin: 0;

@@ -57,7 +57,38 @@ export function sceneBuilder() {
     });
     return object;
   };
-  return { root, add, dispose: () => disposables.forEach((d) => d.dispose()) };
+  /**
+   * Un lugar reservado en el orden de dibujo para cosas que se rearman: lo que se pone ahí después se dibuja en ese
+   * turno, no encima de todo lo agregado antes. Al rearmar se liberan las geometrías y materiales anteriores.
+   */
+  const slot = (parent: THREE.Object3D, size = 10_000) => {
+    const first = order;
+    order += size;
+    let placed: THREE.Object3D[] = [];
+    let owned: { dispose(): void }[] = [];
+    const clear = () => {
+      placed.forEach((object) => parent.remove(object));
+      owned.forEach((d) => d.dispose());
+      [placed, owned] = [[], []];
+    };
+    const set = (objects: THREE.Object3D[]) => {
+      clear();
+      let next = first;
+      for (const object of objects) {
+        parent.add(object);
+        placed.push(object);
+        object.traverse((child) => {
+          child.renderOrder = next++;
+          const mesh = child as THREE.Mesh;
+          if (mesh.geometry) owned.push(mesh.geometry);
+          if (mesh.material) owned.push(mesh.material as THREE.Material);
+        });
+      }
+    };
+    disposables.push({ dispose: clear });
+    return { set };
+  };
+  return { root, add, slot, dispose: () => disposables.forEach((d) => d.dispose()) };
 }
 
 /** Muchas figuras de colores en una sola malla: la GPU las dibuja de una vez. */

@@ -38,6 +38,11 @@ const SPIN_SECONDS = 1.8;
 const GRASS_SPIN = 0.3;
 /** Probabilidad de tocarse al entrar a una curva rueda con rueda en plena pelea, para dos pilotos medios. */
 const CONTACT_CHANCE = 0.14;
+/** Turbo que pide el dueño de una pantalla: más rápido un rato, pero llega pasado a las curvas y se equivoca más. */
+const BOOST = 0.12;
+export const BOOST_SECONDS = 2.5;
+export const MAX_BOOSTS = 3;
+const BOOST_RISK = 3;
 
 /** Cómo maneja cada piloto: factores alrededor de 1 y la agresividad entre 0 y 1. */
 export interface Driver {
@@ -85,6 +90,8 @@ export interface Race {
   podium: number[];
   carLength: number;
   carWidth: number;
+  /** Turbos aceptados, en orden: como mucho MAX_BOOSTS por auto y nunca dos a la vez. */
+  boosts: { car: number; start: number; end: number }[];
   /** Recorrido de cada auto (distancia acumulada y desplazamiento lateral) muestreado cada DT. */
   s: Float64Array[];
   lateral: Float64Array[];
@@ -165,7 +172,40 @@ function makeDriver(random: () => number): Driver {
  * Simula la carrera completa de antemano a paso fijo. Depende solo del camino, la escala y la semilla, y usa
  * operaciones exactas (ver track.ts): todas las pantallas obtienen la misma carrera, auto por auto.
  */
-export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: number, seed: number): Race | null {
+export interface RaceOptions {
+  /** Pedidos de turbo (segundos de carrera): se aceptan en orden de tiempo y, si empatan, de auto. */
+  taps?: { car: number; time: number }[];
+  /** Duración fija de la carrera, en lugar de terminar un rato después de que llega el ganador. */
+  until?: number;
+  /** Segundos que se suman al final cuando la duración no es fija. */
+  extend?: number;
+}
+
+/**
+ * Los pedidos de turbo que la simulación va a atender, con el instante (un paso de la simulación) en que empiezan.
+ * Las reglas que no dependen de cómo va la carrera (después de la largada, sin encimarse, como mucho MAX_BOOSTS) se
+ * resuelven acá, sin simular: así quien pide la carrera sabe si un toque nuevo la cambia antes de simularla. La única
+ * regla que falta, no darle turbo a quien ya llegó, la aplica la simulación.
+ */
+export function plausibleBoosts(taps: { car: number; time: number }[], lightsOut: number): { car: number; start: number }[] {
+  const kept: { car: number; start: number }[] = [];
+  const used = new Uint8Array(CARS);
+  const until = new Float64Array(CARS);
+  for (const { car, time } of taps.slice().sort((a, b) => a.time - b.time || a.car - b.car)) {
+    // El primer paso de la simulación (desde 1) que llega a la hora pedida, con la misma cuenta que usa ella.
+    let step = Math.max(1, Math.ceil(time / DT));
+    while (step * DT < time) step++;
+    while (step > 1 && (step - 1) * DT >= time) step--;
+    const start = step * DT;
+    if (car < 0 || car >= CARS || start < lightsOut || start < until[car]! || used[car]! >= MAX_BOOSTS) continue;
+    used[car]!++;
+    until[car] = start + BOOST_SECONDS;
+    kept.push({ car, start });
+  }
+  return kept;
+}
+
+export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: number, seed: number, options: RaceOptions = {}): Race | null {
   const track = buildTrack(path, scale);
   if (!track) return null;
   const random = seededRandom(seed);
@@ -356,9 +396,21 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
     return sampled(line, s);
   };
 
-  let end = MAX_SECONDS;
+  const asked = plausibleBoosts(options.taps ?? [], lightsOut);
+  let nextTap = 0;
+  const boosts: Race['boosts'] = [];
+  const boostUntil = new Float64Array(CARS);
+  const boosting = (car: number, t: number) => t < boostUntil[car]!;
+
+  let end = options.until ?? MAX_SECONDS;
   for (let step = 1; step * DT <= end; step++) {
     const t = step * DT;
+    for (; nextTap < asked.length && asked[nextTap]!.start <= t; nextTap++) {
+      const { car } = asked[nextTap]!;
+      if (finish[car]! < Infinity) continue;
+      boostUntil[car] = t + BOOST_SECONDS;
+      boosts.push({ car, start: t, end: t + BOOST_SECONDS });
+    }
     const prevS = S.slice();
     const prevY = Y.slice();
     const prevV = V.slice();
@@ -394,6 +446,7 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
             break;
           }
         }
+        if (boosting(car, t)) desired *= 1 + BOOST;
         if (oops?.kind === 'wide') desired = Math.min(desired, 0.7 * sampled(profiles[car]!, s));
         if (oops?.kind === 'spin') desired = t - oops.start < SPIN_SECONDS * 0.6 ? 0 : top * 0.3;
         if (finish[car]! < Infinity) desired = Math.min(desired, top * 0.45);
@@ -478,7 +531,8 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
             break;
           }
         }
-        if (random() >= ERROR_CHANCE * (0.4 + drivers[car]!.aggression) * (1 + pressure)) continue;
+        const risk = boosting(car, t) ? BOOST_RISK : 1;
+        if (random() >= ERROR_CHANCE * (0.4 + drivers[car]!.aggression) * (1 + pressure) * risk) continue;
         const mistake: Incident = { car, kind: 'wide', cause: 'mistake', start: t, end: t + WIDE_SECONDS };
         incidents.push(mistake);
         current[car] = { ...mistake, side: bend.outside };
@@ -501,7 +555,7 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
       if (finish[car] === Infinity && S[car]! - startS >= laps * L) {
         finish[car] = t;
         podium.push(car);
-        if (podium.length === 1) end = Math.min(MAX_SECONDS, t + COOL_DOWN);
+        if (podium.length === 1 && options.until === undefined) end = Math.min(MAX_SECONDS, t + COOL_DOWN + (options.extend ?? 0));
       }
     }
     record();
@@ -523,6 +577,7 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
     podium,
     carLength,
     carWidth,
+    boosts,
     s: samples.map((sample) => Float64Array.from(sample.s)),
     lateral: samples.map((sample) => Float64Array.from(sample.lateral)),
   };

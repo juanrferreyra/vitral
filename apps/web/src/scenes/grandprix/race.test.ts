@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeLayout, type Vec2 } from '@vitral/shared/geometry';
-import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, raceTime, standings, type Race } from './race';
+import { BOOST_SECONDS, buildRace, carAt, CARS, fastestLapAt, leaderLaps, MAX_BOOSTS, plausibleBoosts, raceTime, standings, type Race } from './race';
 import { trackAt } from './track';
 
 const SCALE = 0.15;
@@ -201,6 +201,89 @@ describe('Gran Premio', () => {
     expect(Math.abs(totalTurn)).toBeLessThan(0.5);
     expect(Math.max(...nearCrossing)).toBeLessThan(1.05 / SCALE);
     expect(raceFor(layouts.ring, 1).track.bridge).toBeNull();
+  });
+
+  describe('turbos', () => {
+    const path = analyzeLayout(layouts.row).path;
+    const plain = buildRace(path, SCALE, 1, { until: 60 })!;
+    const tapTime = plain.lightsOut + 6;
+    const boostedCar = plain.podium.at(-1)!;
+    const boosted = buildRace(path, SCALE, 1, { until: 60, taps: [{ car: boostedCar, time: tapTime }] })!;
+    const dt = 1 / 60;
+    const boostSteps = Math.round(BOOST_SECONDS / dt);
+    const step = Math.ceil(tapTime / dt);
+
+    it('no cambia nada antes de que haga efecto, así ninguna pantalla salta', () => {
+      for (let car = 0; car < CARS; car++) {
+        expect(boosted.s[car]!.slice(0, step)).toEqual(plain.s[car]!.slice(0, step));
+      }
+    });
+
+    it('en promedio adelanta al auto que lo pidió mientras dura, aunque a veces lo haga equivocarse', () => {
+      const gains = [1, 2, 3, 4].flatMap((seed) => {
+        const base = buildRace(path, SCALE, seed, { until: 60 })!;
+        return Array.from({ length: CARS }, (_, car) => {
+          const asked = base.lightsOut + 4 + car * 3;
+          const withBoost = buildRace(path, SCALE, seed, { until: 60, taps: [{ car, time: asked }] })!;
+          const from = Math.ceil(asked / dt);
+          const to = from + boostSteps;
+          const travelled = (race: Race) => race.s[car]![to]! - race.s[car]![from]!;
+          return travelled(withBoost) / travelled(base) - 1;
+        });
+      });
+      const meanGain = gains.reduce((sum, gain) => sum + gain, 0) / gains.length;
+
+      expect(meanGain).toBeGreaterThan(0.04);
+    });
+
+    it('empieza en el primer paso de la simulación que llega a la hora pedida', () => {
+      expect(boosted.boosts).toEqual([{ car: boostedCar, start: step * dt, end: step * dt + BOOST_SECONDS }]);
+    });
+
+    it('sabe sin simular qué pedidos se atienden, también justo antes de la largada o al terminar otro turbo', () => {
+      const lightsOut = plain.lightsOut;
+      const firstStep = Math.ceil(lightsOut / dt);
+      const atStep = (k: number) => (firstStep + k) * dt;
+      const edgeCases = [
+        { times: [atStep(-0.5), atStep(200.5)], accepted: 2 },
+        { times: [atStep(-1.5), atStep(200.5)], accepted: 1 },
+        { times: [atStep(10.5), atStep(11 + boostSteps - 1.5), atStep(400.5)], accepted: 2 },
+        { times: [atStep(10.5), atStep(11 + boostSteps + 0.5), atStep(400.5), atStep(600.5)], accepted: MAX_BOOSTS },
+      ];
+      for (const { times, accepted } of edgeCases) {
+        const asked = times.map((time) => ({ car: 3, time }));
+        const simulated = buildRace(path, SCALE, 1, { until: 60, taps: asked })!.boosts;
+
+        expect(simulated).toHaveLength(accepted);
+        expect(plausibleBoosts(asked, lightsOut).map(({ start }) => start)).toEqual(simulated.map(({ start }) => start));
+      }
+    });
+
+    it('no le da turbo a un auto que ya llegó', () => {
+      const finished = plain.podium[0]!;
+      const late = buildRace(path, SCALE, 1, { until: 60, taps: [{ car: finished, time: plain.finish[finished]! + 0.5 }] })!;
+
+      expect(late.boosts).toEqual([]);
+    });
+
+    it('con duración fija igual a la de una carrera estirada, da la misma carrera', () => {
+      const stretched = buildRace(path, SCALE, 1, { extend: 4 })!;
+      const fixed = buildRace(path, SCALE, 1, { until: stretched.period })!;
+
+      expect(fixed.period).toBe(stretched.period);
+      expect(fixed.s).toEqual(stretched.s);
+    });
+
+    it('ignora los pedidos antes de la largada, encimados o de más, y dura lo pedido', () => {
+      const asked = [plain.lightsOut - 1, ...Array.from({ length: MAX_BOOSTS + 2 }, (_, k) => plain.lightsOut + 1 + k * 3), plain.lightsOut + 1.5];
+      const race = buildRace(path, SCALE, 1, { until: 60, taps: asked.map((time) => ({ car: 2, time })) })!;
+      const overlapping = race.boosts.slice(1).filter((boost, k) => boost.start < race.boosts[k]!.end);
+
+      expect(race.boosts).toHaveLength(MAX_BOOSTS);
+      expect(race.boosts.every((boost) => boost.start >= race.lightsOut)).toBe(true);
+      expect(overlapping).toEqual([]);
+      expect(race.period).toBeCloseTo(60, 10);
+    });
   });
 
   it('frena en la chicana también en un circuito largo', () => {

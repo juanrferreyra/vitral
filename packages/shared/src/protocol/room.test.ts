@@ -6,9 +6,10 @@ import {
   parseClientMessage,
   playbackPosition,
   type ClientMessage,
+  type Content,
   type RoomState,
 } from './messages';
-import { PLAY_LEAD_MS, applyMessage, createRoom, disconnect } from './room';
+import { MAX_TAPS, MAX_TAPS_PER_DEVICE, PLAY_LEAD_MS, TAP_INTERVAL_MS, TAP_LEAD_MS, TAP_WINDOW_S, applyMessage, createRoom, disconnect } from './room';
 import { screenHomography } from './screen';
 
 const phoneViewport = { width: 390, height: 844, dpr: 3 };
@@ -228,6 +229,89 @@ describe('reproducción', () => {
 
     expect(applyMessage(room, ana, { type: 'play' }, 1)).toMatchObject({ ok: false, code: 'forbidden' });
     expect(anaLoaded.devices.find((d) => d.id === ana)?.assetReady).toBe('testImage');
+  });
+
+  const race = {
+    kind: 'scene' as const,
+    id: 'grandprix',
+    seed: 7,
+    path: { points: [{ x: 0, y: 0 }, { x: 1, y: 0 }], closed: false },
+    scale: 0.2,
+    screens: [],
+  };
+  const located = { status: 'ok' as const, markers: 4, homography: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+
+  function racingRoom(content: Content = race): RoomState {
+    const calibrating = apply(roomWith(juan, ana, luz), juan, { type: 'claimDirector' });
+    const showing = apply(calibrating, juan, {
+      type: 'calibration',
+      photo: { width: 1920, height: 1080 },
+      devices: { [ana]: located, [luz]: located },
+      framing: { x: 0, y: 0, width: 1, height: 0.5, rotation: 0 },
+      content,
+    });
+    return at(showing, juan, { type: 'play' }, 10_000);
+  }
+
+  it('agenda cada toque un poco en el futuro de la reproducción, con el número de la pantalla', () => {
+    const tapTime = 10_000 + PLAY_LEAD_MS + 3_000;
+    const tapped = at(racingRoom(), ana, { type: 'tap' }, tapTime);
+    const anaNumber = tapped.devices.find((d) => d.id === ana)!.number;
+
+    expect(tapped.taps).toEqual([{ device: anaNumber, at: 3 + TAP_LEAD_MS / 1000 }]);
+  });
+
+  it('ignora los toques sin una escena interactiva en marcha, de quien no muestra la escena y las ráfagas', () => {
+    const otherScene = racingRoom({ ...race, id: 'hopper' });
+    const paused = at(racingRoom(), juan, { type: 'pause' }, 15_000);
+    const firstTap = at(racingRoom(), ana, { type: 'tap' }, 20_000);
+    const burst = at(firstTap, ana, { type: 'tap' }, 20_000 + TAP_INTERVAL_MS / 2);
+    const later = at(burst, ana, { type: 'tap' }, 20_000 + TAP_INTERVAL_MS);
+
+    expect(at(otherScene, ana, { type: 'tap' }, 20_000).taps).toBeUndefined();
+    expect(at(paused, ana, { type: 'tap' }, 20_000).taps).toBeUndefined();
+    expect(at(racingRoom(), juan, { type: 'tap' }, 20_000).taps).toBeUndefined();
+    expect(burst.taps).toHaveLength(1);
+    expect(later.taps).toHaveLength(2);
+  });
+
+  it('ignora los toques que harían efecto antes de la largada y los de una pantalla que no se pudo ubicar', () => {
+    const duringPlayLead = at(racingRoom(), ana, { type: 'tap' }, 10_000 + PLAY_LEAD_MS - TAP_LEAD_MS - 100);
+    const justAfterStart = at(racingRoom(), ana, { type: 'tap' }, 10_000 + PLAY_LEAD_MS - TAP_LEAD_MS + 100);
+    const racing = racingRoom();
+    const luzLost = { ...racing, devices: racing.devices.map((d) => (d.id === luz ? { ...d, calibration: { status: 'missing' as const, markers: 0 } } : d)) };
+
+    expect(duringPlayLead.taps).toBeUndefined();
+    expect(justAfterStart.taps).toHaveLength(1);
+    expect(at(luzLost, luz, { type: 'tap' }, 20_000).taps).toBeUndefined();
+  });
+
+  it('con la sala llena de toques rechaza los nuevos de cualquier pantalla', () => {
+    const otherScreens = Array.from({ length: MAX_TAPS }, (_, k) => ({ device: 10 + (k % 20), at: 5 + k / 1000 }));
+    const crowded = { ...racingRoom(), taps: otherScreens };
+    const anaTapped = at(crowded, ana, { type: 'tap' }, 20_000);
+
+    expect(anaTapped.taps).toEqual(otherScreens);
+  });
+
+  it('al llenarse rechaza los toques nuevos en vez de borrar los de la carrera en curso', () => {
+    let room = racingRoom();
+    for (let k = 0; k < MAX_TAPS_PER_DEVICE + 5; k++) room = at(room, ana, { type: 'tap' }, 20_000 + k * TAP_INTERVAL_MS);
+    const anaTaps = room.taps!;
+    const luzStillCounts = at(room, luz, { type: 'tap' }, 20_000 + (MAX_TAPS_PER_DEVICE + 5) * TAP_INTERVAL_MS);
+
+    expect(anaTaps).toHaveLength(MAX_TAPS_PER_DEVICE);
+    expect(anaTaps[0]!.at).toBeCloseTo((20_000 - 10_000 - PLAY_LEAD_MS + TAP_LEAD_MS) / 1000, 9);
+    expect(luzStillCounts.taps).toHaveLength(MAX_TAPS_PER_DEVICE + 1);
+  });
+
+  it('olvida los toques más viejos que la ventana y todos al cambiar de contenido', () => {
+    const early = at(racingRoom(), ana, { type: 'tap' }, 20_000);
+    const muchLater = at(early, luz, { type: 'tap' }, 20_000 + (TAP_WINDOW_S + 1) * 1000);
+    const otherRace = at(early, juan, { type: 'setContent', content: { ...race, seed: 8 } }, 30_000);
+
+    expect(muchLater.taps?.map((tap) => tap.device)).toEqual([muchLater.devices.find((d) => d.id === luz)!.number]);
+    expect(otherRace.taps).toBeUndefined();
   });
 
   it('no acepta contenido antes de calibrar', () => {

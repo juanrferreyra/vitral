@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -139,6 +139,8 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('play') }),
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('assetReady'), key: z.string().max(120) }),
+  /** El dueño de la pantalla la tocó durante una escena (ver SceneTap). */
+  z.object({ type: z.literal('tap') }),
   z.object({ type: z.literal('motion'), angle: finite.min(-2 * Math.PI).max(2 * Math.PI), moved: z.boolean() }),
   /** Sincronización de reloj: el servidor responde solo a quien pregunta, sin tocar el estado. */
   z.object({ type: z.literal('clockPing'), t0: finite }),
@@ -173,6 +175,15 @@ export interface ScreenMotion {
   moved: boolean;
 }
 
+/**
+ * Un toque del dueño de una pantalla durante una escena. `at` es la posición de la reproducción (segundos) en la que hace
+ * efecto, un poco en el futuro: así le llega a todas las pantallas antes y todas recalculan la escena igual.
+ */
+export interface SceneTap {
+  device: number;
+  at: number;
+}
+
 export interface RoomState {
   code: string;
   createdAt: number;
@@ -184,6 +195,8 @@ export interface RoomState {
   framing?: Framing;
   content?: Content;
   playback?: Playback;
+  /** Toques de la escena actual, en el orden en que los recibió el servidor. */
+  taps?: SceneTap[];
 }
 
 export type ServerMessage =

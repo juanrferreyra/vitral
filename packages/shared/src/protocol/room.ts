@@ -12,6 +12,20 @@ import {
 
 /** Margen entre el "play" y el arranque real: tiempo para que el estado llegue a todas las pantallas. */
 export const PLAY_LEAD_MS = 1500;
+/** Cuánto después de recibido hace efecto un toque: alcanza para que el estado llegue a todas las pantallas. */
+export const TAP_LEAD_MS = 600;
+/** Mínimo entre dos toques de la misma pantalla: evita que una ráfaga llene la lista. */
+export const TAP_INTERVAL_MS = 1000;
+/**
+ * Cuánto se guarda un toque: más que la vuelta más larga de cualquier escena. Antes de eso nunca se borra, porque
+ * borrarlo cambiaría una carrera que ya se está viendo en todas las pantallas.
+ */
+export const TAP_WINDOW_S = 300;
+/** Topes dentro de la ventana: lo que pasa de acá se rechaza, nunca desaloja un toque anterior. */
+export const MAX_TAPS_PER_DEVICE = 60;
+export const MAX_TAPS = 1000;
+/** Escenas que usan los toques: en las demás no hace falta guardarlos ni difundirlos. */
+export const INTERACTIVE_SCENES = new Set(['grandprix']);
 
 export type RoomResult =
   | { ok: true; room: RoomState }
@@ -53,6 +67,7 @@ function clearCalibration(room: RoomState): RoomState {
     framing: undefined,
     content: undefined,
     playback: undefined,
+    taps: undefined,
     devices: room.devices.map(({ calibration: _calibration, scanStatus: _scanStatus, motion: _motion, ...device }) => device),
   };
 }
@@ -144,6 +159,7 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
         framing: message.framing,
         content: message.content,
         playback: STOPPED,
+        taps: undefined,
         devices: room.devices.map((d) => ({
           ...d,
           calibration: d.id === deviceId ? undefined : (message.devices[d.id] ?? { status: 'missing', markers: 0 }),
@@ -152,7 +168,7 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
       });
     case 'setContent':
       if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
-      return touched({ ...room, content: message.content, framing: message.framing ?? room.framing, playback: STOPPED });
+      return touched({ ...room, content: message.content, framing: message.framing ?? room.framing, playback: STOPPED, taps: undefined });
     case 'setFraming':
       if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
       return touched({ ...room, framing: message.framing });
@@ -171,6 +187,22 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
         ...room,
         playback: { playing: false, startAt: playback.startAt, position: Math.max(0, playbackPosition(playback, now)) },
       });
+    }
+    case 'tap': {
+      const playback = room.playback;
+      const device = room.devices.find((d) => d.id === deviceId)!;
+      const interactive = room.content?.kind === 'scene' && INTERACTIVE_SCENES.has(room.content.id);
+      // Solo quien muestra su parte de la escena: una pantalla sin ubicar o el director no manejan un auto.
+      if (room.phase !== 'showing' || !interactive || !playback?.playing || !device.calibration?.homography) return { ok: true, room };
+      const at = playbackPosition(playback, now + TAP_LEAD_MS);
+      // Antes de la largada no hay carrera que cambiar: caería en la vuelta anterior y forzaría a recalcularla.
+      if (at < 0) return { ok: true, room };
+      const taps = (room.taps ?? []).filter((tap) => tap.at >= at - TAP_WINDOW_S);
+      const own = taps.filter((tap) => tap.device === device.number);
+      const previous = own.at(-1);
+      const tooSoon = previous && at - previous.at < TAP_INTERVAL_MS / 1000;
+      if (tooSoon || own.length >= MAX_TAPS_PER_DEVICE || taps.length >= MAX_TAPS) return { ok: true, room };
+      return touched({ ...room, taps: [...taps, { device: device.number, at }] });
     }
     case 'assetReady':
       return touched(updateDevice(room, deviceId, { assetReady: message.key }));

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { canvasToClipMatrix, type Mat3 } from '@vitral/shared/geometry';
+import type { SceneTap } from '@vitral/shared/protocol';
 import type { SceneAudio } from '../audio/cues';
 
 export interface FrameContext {
@@ -8,6 +9,22 @@ export interface FrameContext {
   /** Tamaño del drawing buffer en píxeles físicos (para tamaños de punto en shaders). */
   pixelWidth: number;
   pixelHeight: number;
+}
+
+/** Lo que se le muestra al dueño de una pantalla para que la toque. */
+export interface TapHint {
+  text: string;
+  color: string;
+  /** Si ahora un toque hace algo. */
+  enabled: boolean;
+}
+
+/** Lo que pueden hacer los dueños de las pantallas tocándolas durante una escena, sin romper la sincronía. */
+export interface SceneInteraction {
+  /** Toques de la sala en el orden en que llegaron: la escena se recalcula con ellos igual en todas las pantallas. */
+  setTaps(taps: SceneTap[]): void;
+  /** Qué mostrarle al dueño de la pantalla `device` en el segundo `time` de la reproducción, o null si nada. */
+  hint(device: number, time: number): TapHint | null;
 }
 
 /** Algo que se dibuja en coordenadas del lienzo. */
@@ -19,6 +36,7 @@ export interface Layer {
   update?(frame: FrameContext): void;
   /** Sonidos de la escena (ver SoundDirector). */
   audio?: SceneAudio;
+  interaction?: SceneInteraction;
   dispose(): void;
 }
 
