@@ -450,7 +450,8 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Saltarín como juego de plataformas: cada pantalla es un mundo (noche, atardecer, bosque, nieve, desierto, volcán) con montañas en paralaje y clima; personaje con vincha al viento, manos y caras; huecos grandes con resorte, cañón o portal, bajadas en tirolesa; pinches, bichos para pisar y monedas. Un "ding" al tocar "Estoy listo" confirma que hay sonido. ✅
 - Saltarín con vueltas que no se repiten: cada vuelta recorre las pantallas en otro orden (casi siempre a una vecina, a veces a una lejana), la meta aparece en una pantalla al azar y la vuelta siguiente arranca desde ahí. Lo de cada pantalla queda hasta que el personaje vuelve a pasar y ahí cambia. ✅
 - Saltarín interactivo: cada pantalla tiene una estrella en el aire; tocarla la deja lista y el personaje salta a agarrarla cuando pasa (así no importa la demora del toque); cada pantalla cuenta las suyas. ✅
-- Saltarín: plataformas móviles y contador de monedas.
+- Saltarín: contador de monedas en la esquina de cada pantalla, igual en todas, con un saltito en la pantalla donde se agarra cada moneda. ✅
+- Saltarín: plataformas móviles.
 
 ### Fase 3 — Pulido "wow"
 - PWA (pantalla completa en iPhone), animaciones de UI, sonidos.

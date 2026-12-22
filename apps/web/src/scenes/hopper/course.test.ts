@@ -184,6 +184,27 @@ describe('recorrido del Saltarín', () => {
     }
   });
 
+  it('cuenta las monedas agarradas desde el principio, también después de descartar las vueltas viejas', () => {
+    const course = courseOf(layouts.row, 4);
+    const laps = firstLaps(course, 6);
+    const takenBy = (time: number) =>
+      laps.reduce((sum, lap) => sum + lap.script.coins.filter((coin) => lap.start + coin.time <= time).length, 0);
+    const moments = [-1, 0, 3.3, laps[2]!.start + 1, laps[5]!.start + laps[5]!.script.period - 0.01];
+    const fromTheStart = courseOf(layouts.row, 4);
+    const lateMoment = 3600;
+    for (let time = 0; time < lateMoment; time += 2) fromTheStart.lapsShownAt(time);
+    const lateJoiner = courseOf(layouts.row, 4);
+    lateJoiner.lapsShownAt(lateMoment);
+    const countedLap = fromTheStart.lap(fromTheStart.lapAt(lateMoment).index);
+
+    expect(moments.map((time) => course.coinsAt(time))).toEqual(moments.map((time) => takenBy(Math.max(0, time))));
+    expect(laps.some((lap) => lap.script.coins.length > 0)).toBe(true);
+    expect(() => fromTheStart.lap(0)).toThrow();
+    expect(fromTheStart.coinsAt(lateMoment)).toBe(lateJoiner.coinsAt(lateMoment));
+    expect(fromTheStart.coinsAt(lateMoment)).toBeGreaterThan(fromTheStart.coinsAt(countedLap.start));
+    expect(fromTheStart.coinsAt(-5)).toBe(0);
+  });
+
   it('los fundidos duran lo mismo al aparecer y al irse', () => {
     const shownFromTenToTwenty = { appear: 10, vanish: 20 };
 

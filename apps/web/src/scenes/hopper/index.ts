@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import type { Vec2 } from '@vitral/shared/geometry';
+import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import { TAP_LEAD_MS, type Content, type SceneTap } from '@vitral/shared/protocol';
 import type { SoundEvent } from '../../audio/cues';
 import type { Layer } from '../../render/warpedRenderer';
+import { buildDigits, digitsWidth } from '../digits';
 import { circle, ColoredShapes, material, node, polygon, rect, sceneBuilder } from '../draw';
 import { seededRandom } from '../random';
 import { colorFor } from '../../lib/device';
@@ -33,6 +34,12 @@ const DUST = 6;
 const SPARKS = 4;
 const STAR_SPARKS = 8;
 const STAR_COLOR = '#ffd60a';
+/**
+ * Contador de monedas en la esquina de cada pantalla: cifras (se juntan unas 4000 por hora, así que alcanza para casi un
+ * día entero) y cuánto crece la de la pantalla donde se agarró una.
+ */
+const COUNTER_DIGITS = 5;
+const COUNTER_POP = 0.35;
 /**
  * Si la pestaña estuvo un rato en segundo plano, las estrellas de las vueltas de entonces ya no se cuentan: sus toques
  * pueden haberse descartado, y calcular una vuelta mira varias más atrás, que la recorrida ya puede haber descartado.
@@ -381,6 +388,42 @@ export function hopperLayer(content: SceneContent): Layer | null {
   const character = buildCharacter(add, root, S, posed);
   const pulley = add(root, circle(0.07 * S, '#5d4037'));
 
+  // Todas las pantallas muestran la misma cuenta; la de la pantalla donde se agarró la moneda da un saltito.
+  const counters = content.screens.map((quad) => {
+    const center = { x: quad.reduce((sum, p) => sum + p.x, 0) / quad.length, y: quad.reduce((sum, p) => sum + p.y, 0) / quad.length };
+    const corner = quad.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best));
+    const height = 0.5 * S;
+    const holder = add(root, node());
+    holder.position.set(corner.x + (center.x - corner.x) * 0.14, corner.y + (center.y - corner.y) * 0.14, 0);
+    const pad = 0.25 * height;
+    const digitsX = 1.3 * height;
+    add(holder, new THREE.Mesh(rect(-pad, -pad, digitsX + digitsWidth(COUNTER_DIGITS, height) + pad, height + pad), material('#000000', 0.35)));
+    add(holder, circle(0.5 * height, '#e09f00', 0.5 * height, 0.5 * height));
+    add(holder, circle(0.38 * height, '#ffd23f', 0.5 * height, 0.5 * height));
+    const digits = buildDigits(add, holder, COUNTER_DIGITS, height, '#ffd23f');
+    digits.group.position.x = digitsX;
+    return { holder, digits };
+  });
+  /**
+   * Cuánto crece el contador de cada pantalla por las monedas que se agarraron ahí hace poco. Con monedas seguidas se
+   * queda con el mayor de los saltitos, así no vuelve de golpe a su tamaño cuando llega otra.
+   */
+  const bumps = (t: number) => {
+    const lap = course.lapAt(t);
+    const local = t - lap.start;
+    const sizes = content.screens.map(() => 0);
+    for (const coin of lap.script.coins) {
+      const since = local - coin.time;
+      if (since < 0 || since > COUNTER_POP) continue;
+      // Una moneda en el aire puede quedar sobre la pantalla siguiente: se la anota la pantalla que la tiene adentro.
+      const inside = content.screens.findIndex((quad) => insideQuad(quad, coin.at));
+      const screen = inside >= 0 ? inside : lap.script.visits[coin.visit]!.screen;
+      sizes[screen] = Math.max(sizes[screen]!, Math.sin((Math.PI * since) / COUNTER_POP));
+    }
+    return sizes;
+  };
+  let shownCoins = -1;
+
   const sounds = new WeakMap<HopperScript, SoundEvent[]>();
   const soundsOf = (script: HopperScript) => {
     let found = sounds.get(script);
@@ -465,6 +508,14 @@ export function hopperLayer(content: SceneContent): Layer | null {
       const t = Math.max(0, time);
       const pose = posed(t);
       character.update(t, pose);
+
+      const coins = course.coinsAt(t);
+      const bumped = bumps(t);
+      counters.forEach(({ holder, digits }, screen) => {
+        if (coins !== shownCoins) digits.set(coins);
+        holder.scale.setScalar(1 + 0.3 * bumped[screen]!);
+      });
+      shownCoins = coins;
       pulley.visible = pose.action === 'hang';
       if (pulley.visible) pulley.position.set(pose.position.x, pose.position.y - ZIP_HEIGHT * S, 0);
 

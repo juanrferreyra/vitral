@@ -96,6 +96,8 @@ export function buildCourse({ screens, closed, scale, seed }: CourseOptions) {
   const floors = screens.map(platformEdge);
   /** Comienzo de cada vuelta; de las viejas se descarta el guion, que ya no hace falta. */
   const starts: number[] = [];
+  /** Monedas de todas las vueltas anteriores a cada una: la cuenta sigue aunque el guion de las viejas se descarte. */
+  const coinsBefore: number[] = [];
   const scripts: (HopperScript | undefined)[] = [];
   const done = new Map<number, Lap>();
 
@@ -106,6 +108,7 @@ export function buildCourse({ screens, closed, scale, seed }: CourseOptions) {
     const [beforeGoal, goal] = previous ? previous.visits.slice(-2).map((visit) => visit.screen) : [-1, 0];
     const route = routeFor(random, screens.length, closed, goal!, beforeGoal === goal);
     starts.push(previous ? starts[index - 1]! + previous.period : 0);
+    coinsBefore.push(previous ? coinsBefore[index - 1]! + previous.coins.length : 0);
     scripts.push(buildScript({ screens, scale, seed: Math.floor(random() * 2 ** 31), route, from: previous?.goal.at ?? null }));
     if (index >= KEPT_LAPS) {
       scripts[index - KEPT_LAPS] = undefined;
@@ -230,6 +233,14 @@ export function buildCourse({ screens, closed, scale, seed }: CourseOptions) {
     poseAt(t: number): Pose {
       const index = lapIndexAt(t);
       return poseAt(scriptOf(index), t - startOf(index));
+    },
+    /** Monedas que agarró el personaje desde que empezó la reproducción hasta `t`. */
+    coinsAt(t: number): number {
+      // Antes de arrancar no se agarró ninguna, aunque la vuelta 0 ya se haya descartado.
+      if (t <= 0) return 0;
+      const index = lapIndexAt(t);
+      const local = t - startOf(index);
+      return coinsBefore[index]! + scriptOf(index).coins.filter((coin) => coin.time <= local).length;
     },
     /** Vueltas con algo a la vista en `t`, de la más vieja a la más nueva. */
     lapsShownAt(t: number): Lap[] {
