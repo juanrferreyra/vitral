@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { circle, material, node } from '../draw';
-import { bodyCenter, poseAt, type HopperScript, type Pose } from './script';
+import { bodyCenter, type Pose } from './script';
 
 const BODY = '#ffd166';
 const OUTLINE = '#2b1d0e';
@@ -69,8 +69,9 @@ export interface Character {
 }
 
 /** El personaje: cuerpo redondo con hojita, zapatillas, manos sueltas, vincha al viento y caras según la acción. */
-export function buildCharacter(add: Add, parent: THREE.Object3D, script: HopperScript): Character {
-  const S = script.size;
+/** `poseAt` da la pose en cualquier momento de la reproducción: la vincha sigue por donde pasó el nudo. */
+export function buildCharacter(add: Add, parent: THREE.Object3D, size: number, poseAt: (time: number) => Pose): Character {
+  const S = size;
 
   // Las puntas de la vincha se dibujan atrás de todo el cuerpo: una tira que se afina hacia la punta.
   const tailPositions = new Float32Array(TAIL_POINTS * 2 * 3);
@@ -150,7 +151,7 @@ export function buildCharacter(add: Add, parent: THREE.Object3D, script: HopperS
       if (!tails.visible) return;
       const points: Vec2[] = [];
       for (let k = 0; k < TAIL_POINTS; k++) {
-        const past = k === 0 ? pose : poseAt(script, Math.max(0, time - k * TAIL_LAG));
+        const past = k === 0 ? pose : poseAt(Math.max(0, time - k * TAIL_LAG));
         const anchor = attach(past.scale > 0.3 ? past : pose, S, knot);
         const flutter = Math.sin(time * 14 - k * 1.1) * 0.025 * S * k;
         let point = { x: anchor.x - pose.facing * 0.035 * S * k, y: anchor.y + 0.03 * S * k + flutter };

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Mat3, Vec2 } from '@vitral/shared/geometry';
 import { SoundDirector, type Cue, type SoundKind } from '../audio/cues';
 import { sceneContent } from '../director/framing';
+import { buildCourse } from './hopper/course';
 import { sceneLayer } from './index';
 
 function screenAt(x: number, y: number): Vec2[] {
@@ -51,13 +52,19 @@ describe('sonidos de las escenas en cada pantalla', () => {
     expect(firstComet).toEqual([...firstComet].sort((a, b) => a - b));
   });
 
-  it('el Saltarín hace sonar saltos y aterrizajes en todas las pantallas, la meta en una sola y la vuelta al principio', () => {
+  it('el Saltarín hace sonar saltos y aterrizajes en todas las pantallas y la meta donde termina cada vuelta', () => {
     const heard = listen('hopper', row, 40);
-    const wayBack: SoundKind[] = ['spring', 'cannon', 'portal'];
+    const content = sceneContent('hopper', row, 42);
+    const course = buildCourse({ screens: content.screens, closed: content.path.closed, scale: content.scale, seed: content.seed });
+    const celebrated = Array.from({ length: course.lapAt(40).index + 1 }, (_, index) => course.lap(index)).filter(
+      (lap) => lap.start + lap.script.period - lap.script.segments.at(-1)!.duration <= 40,
+    );
+    const goalScreens = new Set(celebrated.map((lap) => row.findIndex((quad) => quad === content.screens[lap.script.visits.at(-1)!.screen])));
+    const withGoal = heard.flatMap((cues, screen) => (kindsOf(cues).has('goal') ? [screen] : []));
 
     for (const cues of heard) expect(kindsOf(cues).has('land')).toBe(true);
-    expect(heard.filter((cues) => kindsOf(cues).has('goal'))).toHaveLength(1);
-    expect(heard.some((cues) => wayBack.some((kind) => kindsOf(cues).has(kind)))).toBe(true);
+    expect(withGoal).toEqual([...goalScreens].sort());
+    expect(goalScreens.size).toBeGreaterThan(1);
   });
 
   it('el semáforo suena en una sola pantalla y los autos pasan por todas', () => {

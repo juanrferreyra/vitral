@@ -11,6 +11,7 @@ import {
   scriptSounds,
   ZIP_HEIGHT,
   type HopperScript,
+  type ScriptOptions,
   type Segment,
 } from './script';
 
@@ -31,9 +32,13 @@ function rotated(quad: Vec2[], angle: number): Vec2[] {
   }));
 }
 
+function lapOf(screens: Vec2[][], route: number[], seed = 0, from: ScriptOptions['from'] = null): HopperScript {
+  return buildScript({ screens, scale: 0.15, seed, route, from });
+}
+
 function largestVisibleStep(script: HopperScript, dt: number): number {
   let largest = 0;
-  for (let t = 0; t <= script.period * 2; t += dt) {
+  for (let t = 0; t <= script.period; t += dt) {
     const [now, next] = [poseAt(script, t), poseAt(script, t + dt)];
     if (now.scale === 0 || next.scale === 0) continue;
     largest = Math.max(largest, Math.hypot(next.position.x - now.position.x, next.position.y - now.position.y));
@@ -43,7 +48,7 @@ function largestVisibleStep(script: HopperScript, dt: number): number {
 
 function largestTurn(script: HopperScript, dt: number): number {
   let largest = 0;
-  for (let t = 0; t <= script.period * 2; t += dt) {
+  for (let t = 0; t <= script.period; t += dt) {
     const [now, next] = [poseAt(script, t), poseAt(script, t + dt)];
     if (now.scale === 0 || next.scale === 0) continue;
     const turn = next.tilt - now.tilt;
@@ -60,49 +65,57 @@ function found<T>(value: T | undefined): T {
 const jumps = (script: HopperScript) => script.segments.filter((s): s is Extract<Segment, { kind: 'jump' }> => s.kind === 'jump');
 type Crossing = Extract<Segment, { kind: 'jump' | 'warp' | 'zip' }>;
 const crossings = (script: HopperScript) =>
-  script.segments.filter((s): s is Crossing => (s.kind === 'jump' || s.kind === 'warp' || s.kind === 'zip') && script.platforms.some((platform) => platform.entry === s.to));
+  script.segments.filter((s): s is Crossing => (s.kind === 'jump' || s.kind === 'warp' || s.kind === 'zip') && script.visits.some((visit) => visit.entry === s.to));
 const crossingKind = (crossing: Crossing) => (crossing.kind === 'jump' ? crossing.style : crossing.kind === 'warp' ? 'portal' : 'zip');
 
 describe('guion del Saltarín', () => {
   const row = [screenAt(0, 0.3), screenAt(0.3, 0.32), screenAt(0.6, 0.29)];
 
-  it('recorre las pantallas de una fila de izquierda a derecha y aterriza en el piso siguiente', () => {
-    const script = buildScript({ screens: row, closed: false, scale: 0.15 });
+  it('recorre las pantallas en el orden de la vuelta y aterriza en la punta más cercana de cada piso', () => {
+    const forward = lapOf(row, [0, 1, 2]);
+    const backward = lapOf(row, [2, 1, 0]);
 
-    script.platforms.forEach((platform) => expect(platform.exit.x).toBeGreaterThan(platform.entry.x));
-    expect(crossings(script).map((crossing) => crossing.to)).toEqual([script.platforms[1]!.entry, script.platforms[2]!.entry, script.platforms[0]!.entry]);
+    forward.visits.slice(1).forEach((visit) => expect(visit.exit.x).toBeGreaterThan(visit.entry.x));
+    backward.visits.slice(1).forEach((visit) => expect(visit.exit.x).toBeLessThan(visit.entry.x));
+    expect(forward.visits.map((visit) => visit.screen)).toEqual([0, 1, 2]);
+    expect(crossings(forward).map((crossing) => crossing.to)).toEqual([forward.visits[1]!.entry, forward.visits[2]!.entry]);
   });
 
-  it('se mueve sin teletransportarse mientras se lo ve, también al reiniciar la vuelta', () => {
+  it('arranca donde se le indica, festeja al final y se mueve sin teletransportarse mientras se lo ve', () => {
+    const previousGoal = { x: 0.42, y: 0.4 };
     for (const seed of [1, 2, 3]) {
-      const openRow = buildScript({ screens: row, closed: false, scale: 0.15, seed });
-      const ring = buildScript({ screens: [...row, screenAt(0.3, 0.6)], closed: true, scale: 0.15, seed });
+      const fromStart = lapOf(row, [0, 1, 2, 1], seed);
+      const fromGoal = lapOf(row, [1, 0, 1, 2], seed, previousGoal);
 
-      expect(largestVisibleStep(openRow, 1 / 120)).toBeLessThan(0.03);
-      expect(largestVisibleStep(ring, 1 / 120)).toBeLessThan(0.03);
+      expect(poseAt(fromGoal, 0).position).toEqual(previousGoal);
+      expect(poseAt(fromGoal, fromGoal.period).action).toBe('cheer');
+      expect(largestVisibleStep(fromStart, 1 / 120)).toBeLessThan(0.03);
+      expect(largestVisibleStep(fromGoal, 1 / 120)).toBeLessThan(0.03);
     }
   });
 
-  it('cruza los huecos grandes y vuelve al principio con resorte, cañón o portal, con la meta sobre el último piso', () => {
-    const farApart = buildScript({ screens: [screenAt(0, 0.3), screenAt(0.9, 0.3)], closed: false, scale: 0.15 });
+  it('cruza los huecos grandes con resorte, cañón o portal y deja la meta en la segunda mitad del último piso', () => {
+    const farApart = lapOf([screenAt(0, 0.3), screenAt(0.9, 0.3)], [0, 1]);
     const kinds = crossings(farApart).map(crossingKind);
 
     kinds.forEach((kind) => expect(['spring', 'cannon', 'portal']).toContain(kind));
     expect(farApart.springs).toHaveLength(kinds.filter((kind) => kind === 'spring').length);
     expect(farApart.cannons).toHaveLength(kinds.filter((kind) => kind === 'cannon').length);
     expect(farApart.portals).toHaveLength(kinds.filter((kind) => kind === 'portal').length);
-    const { entry, exit } = farApart.platforms[1]!;
-    const goal = farApart.goal!;
+    const { entry, exit } = farApart.visits[1]!;
+    const goal = farApart.goal.at;
     const along = Math.hypot(goal.x - entry.x, goal.y - entry.y) + Math.hypot(exit.x - goal.x, exit.y - goal.y);
     expect(along).toBeCloseTo(Math.hypot(exit.x - entry.x, exit.y - entry.y));
     expect(Math.hypot(exit.x - goal.x, exit.y - goal.y)).toBeLessThan(Math.hypot(goal.x - entry.x, goal.y - entry.y));
   });
 
-  it('en un recorrido cerrado no hay meta y el último salto vuelve al primer piso', () => {
-    const ring = buildScript({ screens: [...row, screenAt(0.3, 0.6)], closed: true, scale: 0.15 });
+  it('con una sola pantalla vuelve a la otra punta del mismo piso con resorte, cañón o portal', () => {
+    const lonely = lapOf([screenAt(0, 0.3)], [0, 0]);
+    const [start, goalVisit] = lonely.visits;
 
-    expect(ring.goal).toBeNull();
-    expect(crossings(ring).at(-1)!.to).toEqual(ring.platforms[0]!.entry);
+    expect(crossings(lonely).map(crossingKind).every((kind) => ['spring', 'cannon', 'portal'].includes(kind))).toBe(true);
+    expect(goalVisit!.entry).toEqual(start!.entry);
+    expect(goalVisit!.exit).toEqual(start!.exit);
   });
 
   it('el piso de una pantalla rotada queda en rampa y siempre del lado de abajo', () => {
@@ -118,9 +131,9 @@ describe('guion del Saltarín', () => {
   });
 
   it('en las rampas el cuerpo se inclina y se endereza de a poco', () => {
-    const rampInTheMiddle = buildScript({ screens: [screenAt(0, 0.3), rotated(screenAt(0.3, 0.3), 0.4), screenAt(0.6, 0.3)], closed: false, scale: 0.15 });
-    const rampAtTheGoal = buildScript({ screens: [screenAt(0, 0.3), rotated(screenAt(0.3, 0.3), 0.4)], closed: false, scale: 0.15 });
-    const lonelyRamp = buildScript({ screens: [rotated(screenAt(0, 0.3), -0.4)], closed: false, scale: 0.15 });
+    const rampInTheMiddle = lapOf([screenAt(0, 0.3), rotated(screenAt(0.3, 0.3), 0.4), screenAt(0.6, 0.3)], [0, 1, 2]);
+    const rampAtTheGoal = lapOf([screenAt(0, 0.3), rotated(screenAt(0.3, 0.3), 0.4)], [0, 1]);
+    const lonelyRamp = lapOf([rotated(screenAt(0, 0.3), -0.4)], [0, 0]);
 
     expect(largestTurn(rampInTheMiddle, 1 / 120)).toBeLessThan(0.08);
     expect(largestTurn(rampAtTheGoal, 1 / 120)).toBeLessThan(0.08);
@@ -129,7 +142,7 @@ describe('guion del Saltarín', () => {
 
   it('entre rampas lejanas no se endereza de golpe al pasar por portales y tirolesas', () => {
     const rampsFarApart = [rotated(screenAt(0, 0.3), 0.35), rotated(screenAt(0.9, 0.3), -0.35), rotated(screenAt(1.2, 0.5), 0.3)];
-    const scripts = [0, 1, 2, 3, 4, 5].map((seed) => buildScript({ screens: rampsFarApart, closed: false, scale: 0.15, seed }));
+    const scripts = [0, 1, 2, 3, 4, 5].map((seed) => lapOf(rampsFarApart, [0, 1, 2, 0], seed));
     const ridden = new Set(scripts.flatMap((script) => script.segments.map((segment) => segment.kind)));
 
     expect(ridden).toContain('warp');
@@ -137,21 +150,20 @@ describe('guion del Saltarín', () => {
     for (const script of scripts) expect(largestTurn(script, 1 / 240)).toBeLessThan(0.05);
   });
 
-  it('la polvareda del último aterrizaje sigue cuando la vuelta vuelve a empezar', () => {
-    const ring = buildScript({ screens: [...row, screenAt(0.3, 0.6)], closed: true, scale: 0.15 });
+  it('la polvareda sale del último aterrizaje y no de antes del último salto', () => {
+    const script = lapOf(row, [0, 1, 2]);
+    const landing = found(script.segments.find((segment) => segment.kind === 'land'));
+    const nextJump = found(script.segments.find((segment) => segment.kind === 'jump' && segment.start > landing.start));
 
-    const beforeWrap = lastLanding(ring, ring.period - 0.01)!;
-    const afterWrap = lastLanding(ring, ring.period + 0.01)!;
-
-    expect(afterWrap.at).toEqual(beforeWrap.at);
-    expect(afterWrap.since).toBeCloseTo(beforeWrap.since + 0.02);
+    expect(lastLanding(script, landing.start + 0.1)).toEqual({ at: landing.at, since: expect.closeTo(0.1) });
+    expect(lastLanding(script, nextJump.start + 0.01)).toBeNull();
   });
 
   const varied = [screenAt(0, 0.3), screenAt(0.55, 0.15), screenAt(0.8, 0.45), screenAt(1.3, 0.3)];
-  const scriptsOf = (screens: Vec2[][]) => [1, 2, 3, 4, 5, 6].map((seed) => buildScript({ screens, closed: false, scale: 0.15, seed }));
+  const scriptsOf = (screens: Vec2[][], route = screens.map((_, i) => i)) => [1, 2, 3, 4, 5, 6].map((seed) => lapOf(screens, route, seed));
 
   it('con la misma semilla arma el mismo recorrido y con otras cambia la forma de cruzar', () => {
-    const sameSeed = [buildScript({ screens: varied, closed: false, scale: 0.15, seed: 7 }), buildScript({ screens: varied, closed: false, scale: 0.15, seed: 7 })];
+    const sameSeed = [lapOf(varied, [0, 1, 2, 3], 7), lapOf(varied, [0, 1, 2, 3], 7)];
     const crossingsBySeed = scriptsOf(varied).map((script) => crossings(script).map(crossingKind).join());
 
     expect(sameSeed[0]).toEqual(sameSeed[1]);
@@ -203,10 +215,10 @@ describe('guion del Saltarín', () => {
   });
 
   it('salta los pinches por encima y le cae justo encima al bicho, que no se da vuelta al aplastarse', () => {
-    const rightToLeft = [...row].reverse();
-    for (const script of [...scriptsOf(row), ...scriptsOf(rightToLeft)]) {
+    for (const script of [...scriptsOf(row), ...scriptsOf(row, [2, 1, 0])]) {
       script.spikes.forEach((spike) => {
-        const hurdle = found(jumps(script).find((jump) => jump.style === 'hurdle' && Math.abs((jump.from.x + jump.to.x) / 2 - spike.at.x) < 1e-9));
+        const { arrive, leave } = script.visits[spike.visit]!;
+        const hurdle = found(jumps(script).find((jump) => jump.style === 'hurdle' && jump.start >= arrive && jump.start < leave));
         const overSpikes = poseAt(script, hurdle.start + hurdle.duration / 2).position;
 
         expect(spike.at.y - overSpikes.y).toBeGreaterThan(0.4 * script.size);
@@ -240,7 +252,7 @@ describe('guion del Saltarín', () => {
 
 describe('sonidos del Saltarín', () => {
   const row = [screenAt(0.05, 0.4), screenAt(0.35, 0.42), screenAt(0.65, 0.4)];
-  const scripts = [1, 2, 3, 4].map((seed) => buildScript({ screens: row, closed: false, scale: 0.15, seed }));
+  const scripts = [1, 2, 3, 4].map((seed) => lapOf(row, [0, 1, 2, 0, 1], seed));
 
   it('suena cada salto según su tipo, cada aterrizaje, portal, tirolesa, moneda y el festejo en la meta', () => {
     const jumpSounds = { hop: 'hop', hurdle: 'hop', bounce: 'hop', long: 'longJump', spring: 'spring', cannon: 'cannon' } as const;
@@ -268,12 +280,5 @@ describe('sonidos del Saltarín', () => {
         expect(Math.hypot(heardFrom.x - sound.at.x, heardFrom.y - sound.at.y)).toBeLessThan(script.size * 0.35);
       }
     }
-  });
-
-  it('no tiene meta ni festejo en un camino cerrado', () => {
-    const ring = [screenAt(0.1, 0.1), screenAt(0.5, 0.1), screenAt(0.5, 0.5), screenAt(0.1, 0.5)];
-    const script = buildScript({ screens: ring, closed: true, scale: 0.15 });
-
-    expect(scriptSounds(script).some((sound) => sound.kind === 'goal')).toBe(false);
   });
 });

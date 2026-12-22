@@ -8,6 +8,16 @@ export interface Platform {
   exit: Vec2;
 }
 
+/**
+ * Un paso del personaje por una pantalla dentro de una vuelta. `arrive` y `leave` son los momentos en que llega y en que
+ * terminó de cruzar a la siguiente (dentro de la vuelta): los obstáculos de la visita se usan entre esos dos momentos.
+ */
+export interface Visit extends Platform {
+  screen: number;
+  arrive: number;
+  leave: number;
+}
+
 /** Cómo pasa de una pantalla a la siguiente. */
 export type Crossing = 'hop' | 'long' | 'spring' | 'cannon' | 'portal' | 'zip';
 export type JumpStyle = 'hop' | 'long' | 'spring' | 'cannon' | 'hurdle' | 'bounce';
@@ -30,7 +40,16 @@ export type Segment =
 /** Omit distributivo: cada variante de la unión pierde `start` por separado. */
 type Unstarted<T> = T extends unknown ? Omit<T, 'start'> : never;
 
-export interface Cannon {
+/** Todo lo que se dibuja sobre el piso pertenece a una visita (índice en `visits`): aparece y desaparece con ella. */
+interface OfVisit {
+  visit: number;
+}
+
+export interface Spring extends OfVisit {
+  at: Vec2;
+}
+
+export interface Cannon extends OfVisit {
   /** Apoyo sobre el piso. */
   base: Vec2;
   /** Boca del caño, de donde sale disparado. */
@@ -41,7 +60,7 @@ export interface Cannon {
   fire: number;
 }
 
-export interface Portal {
+export interface Portal extends OfVisit {
   from: Vec2;
   to: Vec2;
   /** Momentos en que entra por uno y sale por el otro, dentro de la vuelta. */
@@ -50,7 +69,7 @@ export interface Portal {
 }
 
 /** Bicho que camina sobre un piso hasta que el personaje le cae encima. */
-export interface Critter {
+export interface Critter extends OfVisit {
   stomp: Vec2;
   /** Dirección del piso: camina de un lado al otro sobre ella. */
   direction: Vec2;
@@ -58,27 +77,28 @@ export interface Critter {
   time: number;
 }
 
-export interface Coin {
+export interface Coin extends OfVisit {
   at: Vec2;
   /** Cuándo la agarra, dentro de la vuelta. */
   time: number;
 }
 
+/** Guion de una vuelta: arranca donde terminó la anterior y termina festejando en la meta. */
 export interface HopperScript {
-  platforms: Platform[];
-  springs: Vec2[];
+  visits: Visit[];
+  springs: Spring[];
   cannons: Cannon[];
   portals: Portal[];
   /** Tirolesas: punta alta y punta baja del cable. */
-  ziplines: { from: Vec2; to: Vec2 }[];
+  ziplines: ({ from: Vec2; to: Vec2 } & OfVisit)[];
   /** Pinches sobre el piso, con la inclinación del piso. */
-  spikes: { at: Vec2; angle: number }[];
+  spikes: ({ at: Vec2; angle: number } & OfVisit)[];
   critters: Critter[];
   coins: Coin[];
-  /** Meta con bandera (solo en caminos abiertos). */
-  goal: Vec2 | null;
+  /** Meta con bandera, en la última pantalla de la vuelta; la bandera flamea hacia donde venía corriendo. */
+  goal: { at: Vec2; facing: 1 | -1 };
   segments: Segment[];
-  /** Duración de una vuelta completa: el guion se repite. */
+  /** Duración de la vuelta. */
   period: number;
   /** Alto del personaje en el lienzo. */
   size: number;
@@ -102,6 +122,8 @@ export const ZIP_HEIGHT = 1.5;
 /** En un portal: hasta esta fracción se achica al entrar; desde esta otra crece al salir. */
 const WARP_IN = 0.35;
 const WARP_OUT = 0.6;
+/** Lo que dura el festejo en la meta, al final de cada vuelta (s). */
+export const CELEBRATION = 1.4;
 /** El bicho va y viene con este período (s). */
 const CRITTER_STEP = 2.6;
 
@@ -161,44 +183,32 @@ export function platformEdge(quad: Vec2[]): [Vec2, Vec2] {
   return [inset(best[0]), inset(best[1])];
 }
 
-/** Orienta cada piso según el recorrido: se entra por la punta más cercana a la pantalla anterior. */
-function orientPlatforms(edges: [Vec2, Vec2][]): Platform[] {
-  const platforms: Platform[] = [];
-  edges.forEach(([p, q], i) => {
-    if (i === 0) {
-      const next = edges[1];
-      if (!next) return platforms.push({ entry: p, exit: q });
-      const target = lerp(next[0], next[1], 0.5);
-      return platforms.push(distance(p, target) < distance(q, target) ? { entry: q, exit: p } : { entry: p, exit: q });
-    }
-    const previous = platforms[i - 1]!.exit;
-    platforms.push(distance(p, previous) <= distance(q, previous) ? { entry: p, exit: q } : { entry: q, exit: p });
-  });
-  return platforms;
-}
-
 export interface ScriptOptions {
-  /** Contornos de las pantallas en el orden del recorrido. */
+  /** Contornos de todas las pantallas. */
   screens: Vec2[][];
-  closed: boolean;
   /** Tamaño típico de una pantalla en el lienzo. */
   scale: number;
-  /** Elige qué obstáculos y qué forma de cruzar los huecos largos toca, igual en todos los dispositivos. */
+  /** Elige obstáculos, formas de cruzar y dónde queda la meta, igual en todos los dispositivos. */
   seed?: number;
+  /** Pantallas que recorre la vuelta (índices en `screens`), en orden: la meta queda en la última. */
+  route: number[];
+  /** Dónde arranca: la meta de la vuelta anterior. Sin esto, desde la punta del primer piso más lejos de la siguiente pantalla. */
+  from?: Vec2 | null;
 }
 
 type Feature = 'spikes' | 'critter' | 'coins';
 const FEATURES: Feature[] = ['spikes', 'critter', 'coins'];
 const FAR_CROSSINGS: Crossing[] = ['spring', 'cannon', 'portal'];
 
-export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions): HopperScript {
+export function buildScript({ screens, scale, seed = 0, route, from = null }: ScriptOptions): HopperScript {
   const size = scale * 0.22;
   const gravity = scale * 7;
   const runSpeed = scale * 0.75;
   const random = seededRandom(seed);
-  const platforms = orientPlatforms(screens.map(platformEdge));
+  const floors = screens.map(platformEdge);
+  const visits: Visit[] = [];
   const segments: Segment[] = [];
-  const springs: Vec2[] = [];
+  const springs: Spring[] = [];
   const cannons: Cannon[] = [];
   const portals: Portal[] = [];
   const ziplines: HopperScript['ziplines'] = [];
@@ -206,6 +216,7 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
   const critters: Critter[] = [];
   const coins: Coin[] = [];
   let clock = 0;
+  let visit = 0;
   const push = (segment: Unstarted<Segment>) => {
     segments.push({ ...segment, start: clock } as Segment);
     clock += segment.duration;
@@ -280,7 +291,7 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
         push({ kind: 'land', duration: crossing === 'hop' ? 0.12 : 0.2, at: target, stomp: false });
         return;
       case 'spring': {
-        const launch: Launch = { kind: 'spring', index: springs.push(takeoff) - 1 };
+        const launch: Launch = { kind: 'spring', index: springs.push({ at: takeoff, visit }) - 1 };
         push({ kind: 'crouch', duration: 0.45, at: takeoff, launch });
         jump(offset(takeoff, UP, -SPRING_DEPTH * size), target, 'spring', launch);
         push({ kind: 'land', duration: 0.2, at: target, stomp: false });
@@ -298,19 +309,19 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
         }
         const launch: Launch = { kind: 'cannon', index: cannons.length };
         push({ kind: 'crouch', duration: 0.7, at: takeoff, launch });
-        cannons.push({ base: takeoff, mouth, angle, fire: clock });
+        cannons.push({ base: takeoff, mouth, angle, fire: clock, visit });
         jump(mouth, target, 'cannon', launch);
         push({ kind: 'land', duration: 0.2, at: target, stomp: false });
         return;
       }
       case 'portal': {
         const duration = 1;
-        portals.push({ from: takeoff, to: target, enter: clock, exit: clock + WARP_OUT * duration });
+        portals.push({ from: takeoff, to: target, enter: clock, exit: clock + WARP_OUT * duration, visit });
         push({ kind: 'warp', duration, from: takeoff, to: target });
         return;
       }
       case 'zip': {
-        ziplines.push({ from: offset(takeoff, UP, ZIP_HEIGHT * size), to: offset(target, UP, ZIP_HEIGHT * size) });
+        ziplines.push({ from: offset(takeoff, UP, ZIP_HEIGHT * size), to: offset(target, UP, ZIP_HEIGHT * size), visit });
         push({ kind: 'crouch', duration: 0.1, at: takeoff, launch: null });
         push({ kind: 'zip', duration: Math.max(0.5, distance(takeoff, target) / (runSpeed * 1.6)), from: takeoff, to: target });
         push({ kind: 'land', duration: 0.15, at: target, stomp: false });
@@ -331,14 +342,14 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
       jump(before, after, 'hurdle');
       push({ kind: 'land', duration: 0.12, at: after, stomp: false });
       run(after, to);
-      spikes.push({ at: middle, angle: Math.atan2(direction.y, direction.x) });
+      spikes.push({ at: middle, angle: Math.atan2(direction.y, direction.x), visit });
     } else if (feature === 'critter' && length >= 3.8 * size) {
       const [before, after] = [offset(middle, direction, -1.3 * size), offset(middle, direction, 1.3 * size)];
       const top = offset(middle, UP, CRITTER_HEIGHT * size);
       run(from, before);
       push({ kind: 'crouch', duration: 0.06, at: before, launch: null });
       jump(before, top, 'hurdle');
-      critters.push({ stomp: middle, direction, range: Math.min(0.9 * size, length / 2 - 0.5 * size), time: clock });
+      critters.push({ stomp: middle, direction, range: Math.min(0.9 * size, length / 2 - 0.5 * size), time: clock, visit });
       push({ kind: 'land', duration: 0.1, at: top, stomp: true });
       jump(top, after, 'bounce');
       push({ kind: 'land', duration: 0.12, at: after, stomp: false });
@@ -348,36 +359,68 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
       run(from, to);
       const duration = clock - start;
       for (const fraction of [0.3, 0.5, 0.7]) {
-        coins.push({ at: offset(lerp(from, to, fraction), UP, 0.55 * size), time: start + duration * fraction });
+        coins.push({ at: offset(lerp(from, to, fraction), UP, 0.55 * size), time: start + duration * fraction, visit });
       }
     } else {
       run(from, to);
     }
   };
 
-  const openEnd = !(closed && platforms.length > 1);
-  let goal: Vec2 | null = null;
+  const endsOf = (screen: number) => floors[screen]!;
+  const nearest = (screen: number, to: Vec2): [Vec2, Vec2] => {
+    const [p, q] = endsOf(screen);
+    return distance(p, to) <= distance(q, to) ? [p, q] : [q, p];
+  };
+  const middleOf = (screen: number) => lerp(endsOf(screen)[0], endsOf(screen)[1], 0.5);
 
-  platforms.forEach((platform, i) => {
-    const isLast = i === platforms.length - 1;
-    const target = (platforms[i + 1] ?? platforms[0]!).entry;
-    // En un camino abierto, la vuelta al principio siempre cruza todo: con resorte, cañón o portal.
-    const crossing = isLast && openEnd ? nextFar() : crossingFor(platform.exit, target);
-    const takeoff = takeoffFor(platform, crossing);
-    if (isLast && openEnd) {
-      // La bandera queda antes de lo que lo lleva de vuelta.
-      goal = fromExit(platform, 1.9 * size, 0.75);
-      runAcross(platform.entry, goal, FEATURES[featureTurn++ % FEATURES.length]!);
-      push({ kind: 'celebrate', duration: 1.4, at: goal });
-      run(goal, takeoff);
-    } else {
-      runAcross(platform.entry, takeoff, FEATURES[featureTurn++ % FEATURES.length]!);
+  // Primera pantalla: sale por la punta que mira a la siguiente. Si vuelve a la misma, por la más lejana de donde arranca.
+  const [first, second] = [route[0]!, route[1]!];
+  let current: Platform;
+  if (first === second) {
+    const [near, far] = nearest(first, from ?? endsOf(first)[0]);
+    current = { entry: near, exit: far };
+  } else {
+    const [towardsNext, away] = nearest(first, middleOf(second));
+    current = { entry: away, exit: towardsNext };
+  }
+  let position = from ?? current.entry;
+  let arrive = 0;
+  let goal: HopperScript['goal'] | null = null;
+
+  // Al arrancar la vuelta corre sin obstáculos: aparecerían de golpe al lado del personaje. Tampoco al volver sobre la
+  // misma pantalla de una visita a otra: lo nuevo no llegaría a aparecer antes de que lo necesite.
+  const featureFor = (i: number) => (i === 0 || (i >= 2 && route[i - 1] === route[i]) ? null : FEATURES[featureTurn++ % FEATURES.length]!);
+
+  route.forEach((screen, i) => {
+    if (i > 0) {
+      visit = i;
+      arrive = clock;
     }
-    cross(takeoff, target, crossing);
+    const isLast = i === route.length - 1;
+    if (isLast) {
+      // La meta queda en un lugar al azar de la segunda mitad del piso.
+      const at = lerp(current.entry, current.exit, 0.55 + 0.3 * random());
+      runAcross(position, at, featureFor(i));
+      push({ kind: 'celebrate', duration: CELEBRATION, at });
+      goal = { at, facing: facingOf(current.entry, current.exit) };
+      visits.push({ screen, ...current, arrive, leave: clock });
+      return;
+    }
+    const nextScreen = route[i + 1]!;
+    // Se entra por la punta más cercana a la salida anterior; en la misma pantalla, se vuelve a la otra punta.
+    const [near, far] = nearest(nextScreen, current.exit);
+    const next: Platform = nextScreen === screen ? { entry: far, exit: near } : { entry: near, exit: far };
+    const crossing = nextScreen === screen ? nextFar() : crossingFor(current.exit, next.entry);
+    const takeoff = takeoffFor(current, crossing);
+    runAcross(position, takeoff, featureFor(i));
+    cross(takeoff, next.entry, crossing);
+    visits.push({ screen, ...current, arrive, leave: clock });
+    current = next;
+    position = next.entry;
   });
 
   const script: HopperScript = {
-    platforms,
+    visits,
     springs,
     cannons,
     portals,
@@ -385,7 +428,7 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
     spikes,
     critters,
     coins,
-    goal,
+    goal: goal!,
     segments,
     period: clock,
     size,
@@ -398,7 +441,8 @@ export function buildScript({ screens, closed, scale, seed = 0 }: ScriptOptions)
     for (const fraction of [0.3, 0.5, 0.7]) {
       const time = segment.start + segment.duration * fraction;
       const at = bodyCenter(poseAt(script, time), size);
-      if (screens.some((quad) => insideQuad(quad, at))) coins.push({ at, time });
+      const owner = visits.findIndex((v) => time < v.leave);
+      if (screens.some((quad) => insideQuad(quad, at))) coins.push({ at, time, visit: owner });
     }
   }
   coins.sort((a, b) => a.time - b.time);
@@ -459,13 +503,8 @@ function orientation(segments: Segment[]): { facings: (1 | -1)[]; tilts: number[
   return { facings, tilts };
 }
 
-/** Tiempo dentro de la vuelta. */
-export function loopTime(script: HopperScript, t: number): number {
-  return ((t % script.period) + script.period) % script.period;
-}
-
 function segmentAt(script: HopperScript, t: number): { segment: Segment; index: number; u: number; local: number } {
-  const time = loopTime(script, t);
+  const time = Math.min(script.period, Math.max(0, t));
   let low = 0;
   let high = script.segments.length - 1;
   while (low < high) {
@@ -585,42 +624,39 @@ export function springCompression(script: HopperScript, t: number, spring: numbe
   return local < 0.5 ? -Math.sin(local * 18) * Math.exp(-local * 7) * 0.6 : 0;
 }
 
-/** Segundos desde el último disparo del cañón dentro de la vuelta (Infinity si todavía no disparó). */
+/** Segundos desde el disparo del cañón (Infinity si todavía no disparó). */
 export function sinceFire(script: HopperScript, t: number, cannon: number): number {
-  const since = loopTime(script, t) - script.cannons[cannon]!.fire;
+  const since = t - script.cannons[cannon]!.fire;
   return since >= 0 ? since : Infinity;
 }
 
 /** Dónde está el bicho, hacia dónde camina y cuán aplastado (1 = entero) y visible está. */
 export function critterAt(script: HopperScript, t: number, index: number): { position: Vec2; facing: 1 | -1; flat: number; opacity: number } {
   const critter = script.critters[index]!;
-  const time = loopTime(script, t);
+  const time = t;
   if (time < critter.time) {
     // Va y viene de forma que justo cuando le caen encima pasa por el punto del pisotón.
     const phase = ((time - critter.time) / CRITTER_STEP) * Math.PI * 2;
     const walking = critter.direction.x * Math.cos(phase);
-    // Reaparece de a poco al empezar cada vuelta.
-    return { position: offset(critter.stomp, critter.direction, critter.range * Math.sin(phase)), facing: walking >= 0 ? 1 : -1, flat: 1, opacity: Math.min(1, time / 0.4) };
+    return { position: offset(critter.stomp, critter.direction, critter.range * Math.sin(phase)), facing: walking >= 0 ? 1 : -1, flat: 1, opacity: 1 };
   }
   const since = time - critter.time;
   return { position: critter.stomp, facing: critter.direction.x >= 0 ? 1 : -1, flat: 0.3, opacity: since < 0.6 ? 1 : Math.max(0, 1 - (since - 0.6) / 0.3) };
 }
 
-/** Moneda: visible (con su opacidad) o cuánto hace que la agarró, para el destello. */
+/** Moneda: visible o cuánto hace que la agarró, para el destello. */
 export function coinState(script: HopperScript, t: number, index: number): { opacity: number; since: number | null } {
   const coin = script.coins[index]!;
-  const time = loopTime(script, t);
-  if (time < coin.time) return { opacity: Math.min(1, time / 0.5), since: null };
-  return { opacity: 0, since: time - coin.time };
+  if (t < coin.time) return { opacity: 1, since: null };
+  return { opacity: 0, since: t - coin.time };
 }
 
 /** Último aterrizaje y cuánto pasó desde entonces (para la polvareda): se busca hacia atrás hasta el último salto. */
 export function lastLanding(script: HopperScript, t: number): { at: Vec2; since: number } | null {
   const { index, local } = segmentAt(script, t);
-  const n = script.segments.length;
   let since = local;
-  for (let k = 0; k < n; k++) {
-    const segment = script.segments[(index - k + n) % n]!;
+  for (let k = 0; k <= index; k++) {
+    const segment = script.segments[index - k]!;
     if (k > 0) since += segment.duration;
     // `since` se mide desde el comienzo del aterrizaje, así que incluye su propia duración.
     if (segment.kind === 'land') return { at: segment.at, since };
@@ -655,10 +691,4 @@ export function scriptSounds(script: HopperScript): SoundEvent[] {
   });
   const coins = script.coins.map((coin): SoundEvent => ({ kind: 'coin', time: coin.time, at: coin.at }));
   return [...moves, ...coins].sort((a, b) => a.time - b.time);
-}
-
-/** Hacia dónde flamea la bandera: hacia donde venía corriendo. */
-export function goalFacing(script: HopperScript): 1 | -1 {
-  const last = script.platforms[script.platforms.length - 1]!;
-  return facingOf(last.entry, last.exit);
 }
