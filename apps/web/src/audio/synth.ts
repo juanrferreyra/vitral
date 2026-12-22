@@ -46,7 +46,7 @@ export function playCues(cues: Cue[]): void {
     const panner = context.createStereoPanner();
     panner.pan.value = cue.pan;
     panner.connect(output);
-    RECIPES[cue.kind](new Voice(context, panner, noise!), when);
+    RECIPES[cue.kind](new Voice(context, panner, noise!), when, cue.pitch ?? 1);
     // Ningún sonido pasa de 3,2 s: después se suelta el paneo para que no queden nodos colgados.
     setTimeout(() => panner.disconnect(), (when - context.currentTime + 4) * 1000);
   }
@@ -107,7 +107,7 @@ class Voice {
 
 const NOTE = (semitones: number) => 440 * 2 ** (semitones / 12);
 
-const RECIPES: Record<SoundKind, (voice: Voice, when: number) => void> = {
+const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => void> = {
   /** Cometa: un barrido de aire que se acerca, un golpe grave al pasar y un brillo que se apaga. */
   comet(v, when) {
     v.hiss(when, 2, 'bandpass', [[0, 250], [0.55, 2600], [1.8, 500]], 1.4, v.envelope(when, 0.55, 0.5, 1.9));
@@ -181,14 +181,40 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number) => void> = {
   go(v, when) {
     v.tone('sine', when, 0.6, [[0, 1320]], v.envelope(when, 0.35, 0.005, 0.55));
   },
-  /** Auto que pasa: dos motores apenas desafinados que bajan de tono al alejarse. */
-  car(v, when) {
-    const filter = v.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 900;
-    filter.connect(v.envelope(when, 0.16, 0.12, 0.9));
-    v.tone('sawtooth', when, 0.95, [[0, 120], [0.9, 82]], filter);
-    v.tone('sawtooth', when, 0.95, [[0, 121.5], [0.9, 83]], filter);
+  /**
+   * Auto que pasa: un V6 a unas 11.000 rpm (explosiones a ~600 Hz) con su chillido agudo y el silbido del turbo. El
+   * efecto Doppler le da el "nyeeeoww": agudo mientras se acerca y una caída brusca de tono al pasar.
+   */
+  car(v, when, pitch) {
+    const base = 600 * pitch;
+    const doppler = (k: number): [number, number][] => [[0, base * k * 1.12], [0.22, base * k * 1.08], [0.42, base * k * 0.84], [1.1, base * k * 0.78]];
+    const body = v.ctx.createBiquadFilter();
+    body.type = 'lowpass';
+    body.Q.value = 2;
+    body.frequency.setValueAtTime(5200, when);
+    body.frequency.exponentialRampToValueAtTime(2200, when + 1.1);
+    body.connect(v.envelope(when, 0.13, 0.26, 1.15));
+    // Vibración del motor: un temblor rápido de la afinación, así no suena a oscilador quieto.
+    const shake = v.ctx.createOscillator();
+    const depth = v.ctx.createGain();
+    shake.frequency.value = 31;
+    depth.gain.value = 14;
+    shake.connect(depth);
+    shake.start(when);
+    shake.stop(when + 1.2);
+    for (const [type, k, detune] of [['sawtooth', 1, 0], ['sawtooth', 1, 9], ['square', 0.5, -4]] as const) {
+      const engine = v.tone(type, when, 1.2, doppler(k), body);
+      engine.detune.value = detune;
+      depth.connect(engine.detune);
+    }
+    v.tone('sine', when, 1.2, doppler(3.02), v.envelope(when, 0.025, 0.26, 1.1));
+    v.hiss(when, 1.1, 'bandpass', [[0, 1800], [0.42, 1300], [1.05, 900]], 1.2, v.envelope(when, 0.06, 0.26, 1.05));
+  },
+  /** Toque entre dos autos: un golpe seco de chapa con un tintineo metálico. */
+  bump(v, when) {
+    v.tone('sine', when, 0.2, [[0, 140], [0.15, 60]], v.envelope(when, 0.6, 0.003, 0.18));
+    v.hiss(when, 0.15, 'highpass', [[0, 2500]], 0.7, v.envelope(when, 0.35, 0.002, 0.12));
+    for (const frequency of [1170, 1730, 2610]) v.tone('sine', when, 0.4, [[0, frequency]], v.envelope(when, 0.05, 0.003, 0.35));
   },
   /** Llegada: fanfarria y un público que festeja. */
   finish(v, when) {

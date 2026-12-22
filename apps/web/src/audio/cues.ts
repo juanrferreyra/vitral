@@ -1,6 +1,6 @@
 import { invert, project, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 
-export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp';
+export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump';
 
 /** Algo que suena en un instante y un lugar del lienzo (segundos de reproducción). */
 export interface SoundEvent {
@@ -14,6 +14,8 @@ export interface SoundMover {
   id: string;
   kind: SoundKind;
   at: Vec2 | null;
+  /** Afinación propia (1 = la de la receta): dos autos distintos no suenan igual. */
+  pitch?: number;
 }
 
 /**
@@ -31,6 +33,7 @@ export interface Cue {
   kind: SoundKind;
   delay: number;
   pan: number;
+  pitch?: number;
 }
 
 /** Eventos de un guion que se repite cada `period` segundos, en (from, to]. */
@@ -94,7 +97,7 @@ export class SoundDirector {
       this.inside.set(mover.id, pan !== null);
       if (!continuous || pan === null || before !== false || time < (this.quietUntil.get(mover.kind) ?? -Infinity)) continue;
       this.quietUntil.set(mover.kind, time + (MOVER_COOLDOWN[mover.kind] ?? 0));
-      cues.push({ kind: mover.kind, delay: 0, pan });
+      cues.push({ kind: mover.kind, delay: 0, pan, ...(mover.pitch === undefined ? {} : { pitch: mover.pitch }) });
     }
     for (const id of this.inside.keys()) if (!seen.has(id)) this.inside.delete(id);
     return cues;

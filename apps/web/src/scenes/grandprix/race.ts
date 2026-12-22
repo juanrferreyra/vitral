@@ -34,6 +34,10 @@ const MAX_SECONDS = 240;
 const ERROR_CHANCE = 0.035;
 const WIDE_SECONDS = 1.5;
 const SPIN_SECONDS = 1.8;
+/** Probabilidad de que un auto que se fue largo pise la grava y haga un trompo, para un piloto medio. */
+const GRASS_SPIN = 0.3;
+/** Probabilidad de tocarse al entrar a una curva rueda con rueda en plena pelea, para dos pilotos medios. */
+const CONTACT_CHANCE = 0.14;
 
 /** Cómo maneja cada piloto: factores alrededor de 1 y la agresividad entre 0 y 1. */
 export interface Driver {
@@ -46,12 +50,17 @@ export interface Driver {
   wear: number;
 }
 
-/** Un error: irse largo en una curva (por el piano y el pasto) o hacer un trompo. */
+/**
+ * Un error: irse largo en una curva (por el piano y la grava) o hacer un trompo. Un trompo siempre tiene un motivo
+ * que se ve: pisar la grava al irse largo, o un toque con el auto que tenía a la par (`other`).
+ */
 export interface Incident {
   car: number;
   kind: 'wide' | 'spin';
+  cause: 'mistake' | 'grass' | 'contact';
   start: number;
   end: number;
+  other?: number;
 }
 
 export interface Race {
@@ -217,6 +226,23 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
   const nextDefence = new Float64Array(CARS);
   const incidents: Incident[] = [];
   const current: ((Incident & { side: number }) | null)[] = Array.from({ length: CARS }, () => null);
+  /** Si el que se fue largo ya pisó la grava en esta salida: se sortea el trompo una sola vez. */
+  const touchedGrass = new Uint8Array(CARS);
+  const gravel = track.halfWidth + track.kerbWidth * 0.5;
+  const spinOut = (car: number, t: number, cause: Incident['cause'], other?: number) => {
+    const before = current[car];
+    // La salida larga termina donde empieza el trompo: las dos cosas no se superponen.
+    for (let k = incidents.length - 1; before && k >= 0; k--) {
+      if (incidents[k]!.car === car && incidents[k]!.start === before.start) {
+        incidents[k]!.end = t;
+        break;
+      }
+    }
+    const spin: Incident = { car, kind: 'spin', cause, start: t, end: t + SPIN_SECONDS, ...(other === undefined ? {} : { other }) };
+    incidents.push(spin);
+    current[car] = { ...spin, side: before?.side ?? 0 };
+    attack[car] = -1;
+  };
   // En pasos enteros: restar tiempos en coma flotante haría que dos vueltas iguales se desempataran por redondeo.
   const lapStartStep = Array.from({ length: CARS }, () => -1);
   let bestLapSteps = Infinity;
@@ -411,18 +437,44 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
 
     for (let car = 0; car < CARS; car++) {
       const oops = current[car];
-      if (oops && t >= oops.end) current[car] = null;
-      if (current[car] || finish[car]! < Infinity || t < lightsOut + 2) continue;
+      if (oops && t >= oops.end) {
+        current[car] = null;
+        touchedGrass[car] = 0;
+      }
+      const wide = current[car];
+      if (wide?.kind === 'wide' && !touchedGrass[car] && finish[car] === Infinity && Math.abs(Y[car]!) > gravel) {
+        touchedGrass[car] = 1;
+        if (random() < GRASS_SPIN * (0.6 + drivers[car]!.aggression * 0.8)) spinOut(car, t, 'grass');
+      }
+    }
+
+    const racing = (car: number) => !current[car] && finish[car]! === Infinity && t >= lightsOut + 2;
+    for (let car = 0; car < CARS; car++) {
+      if (!racing(car)) continue;
       for (const bend of corners) {
         if (Math.floor((prevS[car]! - bend.trigger) / L) === Math.floor((S[car]! - bend.trigger) / L)) continue;
         let pressure = 0;
+        let alongside = -1;
         for (let other = 0; other < CARS; other++) {
+          if (other === car) continue;
           const behind = wrap(S[car]! - S[other]!);
-          if (other !== car && behind > -carLength && behind < carLength * 1.5) pressure = 1;
+          if (behind > -carLength && behind < carLength * 1.5) pressure = 1;
+          // Se sortea solo desde el que ataca: los dos cruzan la frenada casi juntos y no hay que sortear dos veces.
+          if (attack[car] === other && Math.abs(behind) < carLength * 1.03 && Math.abs(Y[other]! - Y[car]!) < sideGap * 1.15 && racing(other)) {
+            alongside = other;
+          }
+        }
+        if (alongside >= 0) {
+          const aggression = Math.max(drivers[car]!.aggression, drivers[alongside]!.aggression);
+          if (random() < CONTACT_CHANCE * (0.4 + aggression)) {
+            // Al tocarse en la curva, el que va por afuera es el que pierde la cola.
+            const outer = Y[car]! * bend.outside > Y[alongside]! * bend.outside ? car : alongside;
+            spinOut(outer, t, 'contact', outer === car ? alongside : car);
+            break;
+          }
         }
         if (random() >= ERROR_CHANCE * (0.4 + drivers[car]!.aggression) * (1 + pressure)) continue;
-        const kind = random() < 0.22 ? 'spin' : 'wide';
-        const mistake: Incident = { car, kind, start: t, end: t + (kind === 'spin' ? SPIN_SECONDS : WIDE_SECONDS) };
+        const mistake: Incident = { car, kind: 'wide', cause: 'mistake', start: t, end: t + WIDE_SECONDS };
         incidents.push(mistake);
         current[car] = { ...mistake, side: bend.outside };
         attack[car] = -1;

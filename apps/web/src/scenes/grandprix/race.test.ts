@@ -5,7 +5,7 @@ import { trackAt } from './track';
 
 const SCALE = 0.15;
 /** Resultado de una carrera fija: si cambia, cambió la simulación o el circuito (a propósito o no). */
-const GOLDEN = { podium: [3, 0, 2, 4, 1], period: 38.63333333333333, checksum: 99555.28151294246 };
+const GOLDEN = { podium: [3, 0, 4, 2, 1], period: 38.56666666666666, checksum: 97726.15333285017 };
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -215,6 +215,29 @@ describe('Gran Premio', () => {
     const middle = Math.round(((incident.start + incident.end) / 2) * 60);
     const speedInSpin = (race.s[incident.car]![middle + 1]! - race.s[incident.car]![middle]!) * 60;
     expect(speedInSpin).toBeLessThan(race.carLength * 6);
+  });
+
+  it('nunca hace un trompo de la nada: pisó la grava al irse largo o lo tocó el auto que tenía a la par', () => {
+    const races = Object.values(layouts).flatMap((screens) => [1, 2, 3, 4, 5, 6].map((seed) => raceFor(screens, seed)));
+    const spins = races.flatMap((race) => race.incidents.filter((incident) => incident.kind === 'spin').map((spin) => ({ race, spin })));
+
+    expect(spins.some(({ spin }) => spin.cause === 'grass')).toBe(true);
+    expect(spins.some(({ spin }) => spin.cause === 'contact')).toBe(true);
+    for (const { race, spin } of spins) {
+      const step = Math.round(spin.start * 60);
+      if (spin.cause === 'grass') {
+        const wideBefore = race.incidents.find((incident) => incident.car === spin.car && incident.kind === 'wide' && incident.end === spin.start);
+        expect(wideBefore).toBeDefined();
+        expect(Math.abs(race.lateral[spin.car]![step]!)).toBeGreaterThan(race.track.halfWidth + race.track.kerbWidth * 0.5);
+      } else {
+        expect(spin.cause).toBe('contact');
+        const rival = spin.other!;
+        const apart = Math.abs(alongTrack(race, race.s[spin.car]![step]!, race.s[rival]![step]!));
+        const sideways = Math.abs(race.lateral[spin.car]![step]! - race.lateral[rival]![step]!);
+        expect(apart).toBeLessThan(race.carLength * 1.1);
+        expect(sideways).toBeLessThan(race.carWidth * 1.4);
+      }
+    }
   });
 
   it('ordena la tabla por llegada y la vuelta más rápida es de quien la marcó', () => {

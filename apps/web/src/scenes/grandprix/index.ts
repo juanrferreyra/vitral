@@ -23,6 +23,8 @@ const SMOKE_PUFFS = 6;
 const SMOKE_SECONDS = 0.9;
 const SKID_SECONDS = 0.6;
 const SKID_OPACITY = 0.55;
+const CONTACT_SPARKS = 8;
+const SPARK_SECONDS = 0.45;
 
 /** Auto de Fórmula visto desde arriba, con la trompa hacia +x. */
 function carModel(length: number, width: number, color: string, helmet: string): THREE.Object3D {
@@ -215,6 +217,20 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
 
   const smoke = Array.from({ length: race.incidents.length * SMOKE_PUFFS }, () => add(root, circle(race.carWidth, '#d9dadc', 0, 0, 0)));
 
+  const contacts = race.incidents.flatMap((incident) => {
+    if (incident.other === undefined) return [];
+    const [a, b] = [carAt(race, incident.car, incident.start).position, carAt(race, incident.other, incident.start).position];
+    const at = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const sparks = Array.from({ length: CONTACT_SPARKS }, (_, k) => {
+      const angle = (k / CONTACT_SPARKS) * Math.PI * 2 + random() * 0.6;
+      const speed = (0.6 + random() * 0.8) * race.carLength * 2.2;
+      const mesh = add(root, circle(race.carWidth * 0.14, k % 2 ? '#ffd23f' : '#fff6d5'));
+      mesh.visible = false;
+      return { mesh, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed };
+    });
+    return [{ time: incident.start, at, sparks }];
+  });
+
   const confettiPositions = new Float32Array(CONFETTI * 3);
   const confettiColors = new Float32Array(CONFETTI * 3);
   const confettiMotion = Array.from({ length: CONFETTI }, (_, i) => {
@@ -240,6 +256,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     { kind: 'go', time: race.lightsOut, at: lightsAt },
     ...(Number.isFinite(winnerTime) ? [{ kind: 'finish' as const, time: winnerTime, at: start }] : []),
     ...race.incidents.map((incident): SoundEvent => ({ kind: 'skid', time: incident.start, at: carAt(race, incident.car, incident.start).position })),
+    ...contacts.map(({ time, at }): SoundEvent => ({ kind: 'bump', time, at })),
   ];
 
   return {
@@ -254,6 +271,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
           id: `car${i}`,
           kind: 'car' as const,
           at: t > race.lightsOut && t < race.finish[i]! ? carAt(race, i, t).position : null,
+          pitch: 0.94 + i * 0.03,
         }));
       },
     },
@@ -292,6 +310,18 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
           (cloud.material as THREE.MeshBasicMaterial).opacity = 0.4 * (1 - age / SMOKE_SECONDS) * fade;
         }
       });
+
+      for (const { time: hit, at, sparks } of contacts) {
+        const age = t - hit;
+        const flying = age >= 0 && age < SPARK_SECONDS;
+        for (const spark of sparks) {
+          spark.mesh.visible = flying;
+          if (!flying) continue;
+          const travel = (1 - Math.exp(-age * 5)) / 5;
+          spark.mesh.position.set(at.x + spark.vx * travel, at.y + spark.vy * travel, 0);
+          (spark.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - age / SPARK_SECONDS) * fade;
+        }
+      }
 
       const racing = t >= race.lightsOut + 0.8;
       lamps.forEach((light, k) => {
