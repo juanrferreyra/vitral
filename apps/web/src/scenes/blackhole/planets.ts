@@ -83,10 +83,10 @@ export function planetSize(hold: number): number {
 }
 
 /**
- * Planeta que lanza un toque: sale de donde se apoyó el dedo, sobre la malla ya hundida, hacia donde se soltó. Null si
+ * Planeta que lanza un toque: sale del punto de la malla lisa que se tocó, hacia donde se soltó. Null si
  * el toque deja una masa quieta o cae del otro lado del horizonte.
  */
-export function launchOf(tap: SceneTap, scale: number, camera: Camera, sky: Sky): Planet | null {
+export function launchOf(tap: SceneTap, scale: number, camera: Camera): Planet | null {
   if (!tap.gesture || !isLaunch(tap.gesture, scale)) return null;
   const { from, to, hold } = tap.gesture;
   // La flecha se mide en su primer tramo: hacia el horizonte la malla se estira tanto que, entera, daría cualquier cosa.
@@ -100,8 +100,7 @@ export function launchOf(tap: SceneTap, scale: number, camera: Camera, sky: Sky)
     flatProbe = toSheet(camera, { x: from.x + (to.x - from.x) * probed, y: from.y + (to.y - from.y) * probed }, 0);
   }
   if (!flatProbe) return null;
-  const sunk = slopeAt(sky.dentsAt(tap.at), flatFrom, sky.deepest).depth;
-  const start = toSheet(camera, from, sunk) ?? flatFrom;
+  const start = flatFrom;
   const velocity = { x: (flatProbe.x - flatFrom.x) / (probed * AIM_TIME), y: (flatProbe.y - flatFrom.y) / (probed * AIM_TIME) };
   const fastest = MAX_LAUNCH * scale * stretchAt(camera, from);
   const speed2 = velocity.x * velocity.x + velocity.y * velocity.y;

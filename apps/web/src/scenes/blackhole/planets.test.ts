@@ -143,14 +143,13 @@ describe('lanzamiento', () => {
     [{ x: 0.3, y: 0.32 }, { x: 0.5, y: 0.32 }, { x: 0.5, y: 0.44 }, { x: 0.3, y: 0.44 }],
   ];
   const camera = cameraFor(screens);
-  const sky = { ...skyWith([]), deepest: 0.2 };
   const pressedAt = { x: 0.1, y: 0.38 };
   const draggedTo = { x: 0.1 + 2 * DRAG_MIN * SCALE, y: 0.38 };
   const barelyMoved = { x: 0.1 + 0.5 * DRAG_MIN * SCALE, y: 0.38 };
   const tap = (to: Vec2, hold: number) => ({ device: 5, at: 30, gesture: { from: pressedAt, to, hold } });
 
   it('deslizar y mantener lanza un planeta desde donde se apoyó el dedo, hacia donde se soltó', () => {
-    const planet = launchOf(tap(draggedTo, 1), SCALE, camera, sky)!;
+    const planet = launchOf(tap(draggedTo, 1), SCALE, camera)!;
     const flatFrom = toSheet(camera, pressedAt, 0)!;
 
     expect(planet).toMatchObject({ device: 5, born: 30 });
@@ -160,36 +159,31 @@ describe('lanzamiento', () => {
   });
 
   it('sin deslizar no lanza nada: queda una masa quieta', () => {
-    expect(launchOf(tap(barelyMoved, 1), SCALE, camera, sky)).toBeNull();
-    expect(tapWell(tap(barelyMoved, 1), SCALE, camera)).not.toBeNull();
-    expect(tapWell(tap(draggedTo, 1), SCALE, camera)).toBeNull();
+    expect(launchOf(tap(barelyMoved, 1), SCALE, camera)).toBeNull();
+    expect(tapWell(tap(barelyMoved, 1), SCALE, camera, SCALE)).not.toBeNull();
+    expect(tapWell(tap(draggedTo, 1), SCALE, camera, SCALE)).toBeNull();
   });
 
   it('el planeta crece mientras se mantiene apretado, hasta un tope', () => {
     expect(planetSize(0)).toBe(PLANET_SIZE.least);
     expect(planetSize(HOLD_FULL / 2)).toBeGreaterThan(PLANET_SIZE.least);
     expect(planetSize(HOLD_FULL * 3)).toBe(PLANET_SIZE.most);
-    expect(launchOf(tap(draggedTo, HOLD_FULL), SCALE, camera, sky)!.size).toBe(PLANET_SIZE.most);
+    expect(launchOf(tap(draggedTo, HOLD_FULL), SCALE, camera)!.size).toBe(PLANET_SIZE.most);
   });
 
   it('tirarlo hacia el horizonte lo lanza igual, sin pasar de la velocidad más alta', () => {
     const towardTheSky = { x: 0.1, y: -5 };
-    const planet = launchOf(tap(towardTheSky, 1), SCALE, camera, sky)!;
+    const planet = launchOf(tap(towardTheSky, 1), SCALE, camera)!;
     const fastest = MAX_LAUNCH * SCALE * stretchAt(camera, pressedAt);
 
     expect(planet).not.toBeNull();
     expect(Math.sqrt(planet.velocity.x ** 2 + planet.velocity.y ** 2)).toBeLessThanOrEqual(fastest * (1 + 1e-12));
   });
 
-  it('arranca sobre la malla hundida, igual que se ve donde se apoyó el dedo', () => {
-    const under = toSheet(camera, pressedAt, 0)!;
-    const dentUnderFinger: Dent = { center: under, depth: 0.03, core: 0.03, reach: 0.3 };
-    const sunkSky = { ...skyWith([dentUnderFinger]), deepest: 0.2 };
-    const planet = launchOf(tap(draggedTo, 1), SCALE, camera, sunkSky)!;
-    const depth = slopeAt([dentUnderFinger], planet.start, 0.2).depth;
+  it('sale del punto de la malla lisa que se tocó', () => {
+    const planet = launchOf(tap(draggedTo, 1), SCALE, camera)!;
 
-    expect(depth).toBeGreaterThan(0);
-    expect(planet.start).not.toEqual(under);
+    expect(planet.start).toEqual(toSheet(camera, pressedAt, 0));
   });
 });
 

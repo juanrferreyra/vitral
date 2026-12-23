@@ -40,6 +40,11 @@ export interface SceneInteraction {
    * pantalla lo muestra, con lo que se le pasa acá (null al cancelarse).
    */
   press?(press: Press | null): void;
+  /**
+   * Si la escena no acepta toques en todos lados: dice si en `from` (ya llevado a la escena) se puede empezar uno.
+   * Donde no, el toque ni empieza: no se muestra ni se manda a la sala.
+   */
+  accepts?(from: Vec2): boolean;
   /** Si la escena usa dónde se tocó: entonces los toques simples también llevan el punto. */
   aims?: boolean;
   /**

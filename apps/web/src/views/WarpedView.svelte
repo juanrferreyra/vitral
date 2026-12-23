@@ -105,9 +105,10 @@
       return;
     }
     if (event.button !== 0 || !canTap() || !screenToCanvas || performance.now() - lastSent < TAP_INTERVAL_MS) return;
+    const at = canvasPoint(event);
+    if (interaction.accepts && !interaction.accepts(at)) return;
     // Si quedó uno sin terminar (un soltar que no llegó), el dedo nuevo manda.
     if (pressing) pressCancel(pressing.pointer);
-    const at = canvasPoint(event);
     // Así el soltar llega aunque el dedo salga de la pantalla; si el navegador no lo deja, igual sirve sin eso.
     try {
       canvas.setPointerCapture(event.pointerId);

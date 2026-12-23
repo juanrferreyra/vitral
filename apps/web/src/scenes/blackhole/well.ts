@@ -301,15 +301,16 @@ export function isLaunch(gesture: TapGesture, scale: number): boolean {
 }
 
 /**
- * Pozo que deja un toque mantenido: el fondo cae donde se apoyó el dedo y empieza a hundirse cuando el toque hace
- * efecto. Null si el toque no trae gesto, lanza un planeta o cayó del otro lado del horizonte.
+ * Pozo que deja un toque mantenido: su centro es el punto de la malla que se tocó y empieza a hundirse cuando el toque hace
+ * efecto. Null si el toque no trae gesto, lanza un planeta o cayó del otro lado del horizonte. `unit` es lo que mide
+ * una pantalla típica sobre la malla: una masa mide lo mismo en toda la malla, así que lejos se ve chica. Si midiera
+ * según dónde se tocó, cerca del horizonte, donde un dedo tapa una enormidad de malla, saldría gigante.
  */
-export function tapWell(tap: SceneTap, scale: number, camera: Camera): Well | null {
-  if (!tap.gesture || isLaunch(tap.gesture, scale) || !toSheet(camera, tap.gesture.from, 0)) return null;
+export function tapWell(tap: SceneTap, scale: number, camera: Camera, unit: number): Well | null {
+  // El centro es el punto de la malla lisa que se tocó: desde ahí todo cae hacia abajo según la masa.
+  const center = tap.gesture && toSheet(camera, tap.gesture.from, 0);
+  if (!tap.gesture || isLaunch(tap.gesture, scale) || !center) return null;
   const mass = tapMass(tap.gesture.hold);
-  const unit = scale * stretchAt(camera, tap.gesture.from);
-  const center = toSheet(camera, tap.gesture.from, STAR.depth * mass * unit);
-  if (!center) return null;
   return { center, mass, unit, born: tap.at, life: lifetimeOf(mass), profile: STAR };
 }
 

@@ -271,6 +271,7 @@ describe('masas que aparecen solas', () => {
 describe('masas que se suman manteniendo apretado', () => {
   const finger = centerOf(row[1]!);
   const tapAt = (hold: number, from = finger) => ({ device: 3, at: 42.5, gesture: { from, to: from, hold } });
+  const UNIT = SCALE * 1.4;
 
   it('cuanto más se mantiene, más masa, desde un mínimo y hasta un tope', () => {
     expect(tapMass(0)).toBe(TAP_MASS.least);
@@ -280,25 +281,36 @@ describe('masas que se suman manteniendo apretado', () => {
     expect(tapMass(HOLD_FULL * 4)).toBe(TAP_MASS.most);
   });
 
-  it('el fondo del pozo cae donde se apoyó el dedo, empieza cuando el toque hace efecto y dura según su masa', () => {
-    const quick = tapWell(tapAt(0.2), SCALE, camera)!;
-    const long = tapWell(tapAt(HOLD_FULL), SCALE, camera)!;
-    const bottom = toWall(camera, long.center, STAR.depth * long.mass * long.unit);
+  it('el centro del pozo es el punto de la malla que se tocó, empieza cuando el toque hace efecto y dura según su masa', () => {
+    const quick = tapWell(tapAt(0.2), SCALE, camera, UNIT)!;
+    const long = tapWell(tapAt(HOLD_FULL), SCALE, camera, UNIT)!;
 
-    expect(distance(bottom, finger)).toBeLessThan(1e-12);
+    expect(distance(toWall(camera, long.center, 0), finger)).toBeLessThan(1e-12);
+    expect(long.center).toEqual(quick.center);
     expect(long.born).toBe(42.5);
     expect(long.life).toBe(lifetimeOf(TAP_MASS.most));
     expect(long.mass).toBeGreaterThan(quick.mass);
     expect(long.life).toBeGreaterThan(quick.life);
-    expect(long.unit / SCALE).toBeCloseTo(stretchAt(camera, finger), 9);
+    expect(long.unit).toBe(UNIT);
+  });
+
+  it('una masa mide lo mismo en toda la malla, se toque cerca o cerca del horizonte', () => {
+    const nearTheHorizon = { x: finger.x, y: camera.horizon + 0.01 };
+    const far = tapWell(tapAt(1, nearTheHorizon), SCALE, camera, UNIT)!;
+    const near = tapWell(tapAt(1), SCALE, camera, UNIT)!;
+
+    expect(stretchAt(camera, nearTheHorizon)).toBeGreaterThan(5 * stretchAt(camera, finger));
+    expect(dentOf(far, 50)!.reach).toBe(dentOf(near, 50)!.reach);
+    expect(dentOf(far, 50)!.core).toBe(dentOf(near, 50)!.core);
+    expect(dentOf(far, 50)!.depth).toBe(dentOf(near, 50)!.depth);
   });
 
   it('un toque sin gesto o del otro lado del horizonte no deja masa', () => {
     const plainTap = { device: 3, at: 42.5 };
     const beyondHorizon = { x: finger.x, y: camera.horizon - 0.05 };
 
-    expect(tapWell(plainTap, SCALE, camera)).toBeNull();
-    expect(tapWell(tapAt(1, beyondHorizon), SCALE, camera)).toBeNull();
+    expect(tapWell(plainTap, SCALE, camera, UNIT)).toBeNull();
+    expect(tapWell(tapAt(1, beyondHorizon), SCALE, camera, UNIT)).toBeNull();
   });
 
   it('la sala guarda cada toque al menos lo que vive la masa más grande', () => {
@@ -308,7 +320,7 @@ describe('masas que se suman manteniendo apretado', () => {
   it('el mismo toque deja el mismo pozo en cualquier pantalla', () => {
     const tap = tapAt(1.37, { x: 0.4123456789, y: 0.3567891234 });
 
-    expect(tapWell(structuredClone(tap), SCALE, cameraFor(structuredClone(row)))).toEqual(tapWell(tap, SCALE, camera));
+    expect(tapWell(structuredClone(tap), SCALE, cameraFor(structuredClone(row)), UNIT)).toEqual(tapWell(tap, SCALE, camera, UNIT));
   });
 
   it('muchas masas apiladas hunden la malla cada vez más, sin pasar nunca de lo que ella alcanza', () => {

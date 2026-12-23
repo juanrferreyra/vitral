@@ -137,6 +137,15 @@ const sheetVertex = /* glsl */ `
   varying vec2 vRest;
   varying float vDepth;
   varying vec2 vSlope;
+  varying vec2 vWall;
+  varying vec2 vGap;
+  uniform float uCell;
+
+  // La misma cuenta que toWall, para la malla sin hundir.
+  vec2 flatWall(vec2 p) {
+    float k = uDistance / (uDistance + p.y * uSin);
+    return uEye + (vec2(p.x, uBase - p.y * uCos) - uEye) * k;
+  }
 
   void main() {
     vec2 p = position.xy;
@@ -179,6 +188,9 @@ const sheetVertex = /* glsl */ `
     vec3 q = vec3(p.x, uBase - p.y * uCos + depth * uSin, -p.y * uSin - depth * uCos);
     float k = uDistance / (uDistance - q.z);
     vec2 wall = uEye + (q.xy - uEye) * k;
+    vWall = wall;
+    // Cuánto se ve de ancho y de alto un cuadro de la malla sin hundir en este lugar: lo que decide si las líneas se distinguen.
+    vGap = vec2(distance(flatWall(p + vec2(uCell, 0.0)), flatWall(p)), distance(flatWall(p + vec2(0.0, uCell)), flatWall(p)));
     vec4 clip = projectionMatrix * modelViewMatrix * vec4(wall, 0.0, 1.0);
     // La proyección de la pantalla no tiene profundidad: se usa la distancia al ojo, así lo de adelante tapa lo de atrás.
     clip.z = clamp(-q.z / (uDistance - q.z), -0.99, 0.99) * clip.w;
@@ -194,6 +206,8 @@ const sheetFragment = /* glsl */ `
   varying vec2 vRest;
   varying float vDepth;
   varying vec2 vSlope;
+  varying vec2 vWall;
+  varying vec2 vGap;
 
   float gridLine(vec2 g) {
     vec2 f = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-5));
@@ -204,10 +218,17 @@ const sheetFragment = /* glsl */ `
     vec2 g = vRest / uCell + uFlow * uTime;
     // Las líneas se apagan donde se aprietan tanto que ya no se distinguen.
     float crowd = clamp(1.0 - length(fwidth(g)) * 1.5, 0.0, 1.0);
-    float deep = clamp(vDepth / uDeep, 0.0, 1.0);
+    // Lo mismo para la malla sin hundir en este lugar: a lo lejos, donde la malla lisa ya se perdió en la bruma, un
+    // pozo se pierde con ella. Si no, la ladera que mira a la cámara, menos apretada, se vería flotando sobre la nada.
+    float pixel = max(max(length(dFdx(vWall)), length(dFdy(vWall))), 1e-7);
+    float haze = clamp(1.0 - 1.5 * pixel * length(1.0 / max(vGap, vec2(1e-7))), 0.0, 1.0);
+    crowd = min(crowd, haze);
+    // El color y la sombra del pozo se van recién donde la malla ya casi no se ve.
+    float gone = smoothstep(0.0, 0.3, haze);
+    float deep = clamp(vDepth / uDeep, 0.0, 1.0) * gone;
     // Luz desde la cámara: las laderas que la miran brillan y las de enfrente quedan en sombra.
     vec3 normal = normalize(vec3(vSlope, 1.0));
-    float light = clamp(dot(normal, normalize(vec3(0.0, -0.7, 0.7))) * 1.4, 0.0, 1.0);
+    float light = mix(0.98, clamp(dot(normal, normalize(vec3(0.0, -0.7, 0.7))) * 1.4, 0.0, 1.0), gone);
     vec3 lines = mix(vec3(0.16, 0.42, 0.95), vec3(0.75, 0.45, 1.0), deep) * gridLine(g) * crowd * (0.35 + 0.9 * light + 0.6 * deep);
     vec3 color = vec3(0.012, 0.02, 0.05) * (1.0 - 0.8 * deep) + vec3(0.03, 0.05, 0.12) * light * (1.0 - deep) + lines;
     #ifdef HIDDEN
@@ -447,6 +468,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
    * mismo tamaño en toda la malla, así que se ve más chico cuanto más cerca del horizonte anda.
    */
   const seenSize = (seen: Vec2) => (toSheet(camera, seen, 0) ? unit / stretchAt(camera, seen) : 0);
+  /** Lo mismo para un punto de la malla: se mide donde está sobre la malla lisa, así no cambia de tamaño al hundirse. */
+  const sizeOn = (p: Vec2) => seenSize(toWall(camera, p, 0));
   /** Planetas en vuelo en `t`: de cada pantalla los más nuevos, sin mirar la física, así es igual en todas. */
   const flyingAt = (t: number) => {
     const perScreen = new Map<number, number>();
@@ -679,7 +702,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         tapped = next
           // No se puede comprobar que cayó en la pantalla de quien tocó: el punto viene sin el encuadre que tenía al tocar.
           .filter((tap) => owners.includes(tap.device))
-          .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera) }))
+          .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera, unit) }))
           .filter((entry): entry is { device: number; well: Well } => entry.well !== null)
           .sort((a, b) => a.well.born - b.well.born);
         // Un toque nuevo anterior a lo ya simulado cambia la malla de ese momento: los vuelos se rehacen desde el principio.
@@ -690,7 +713,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         launched = next
           .filter((tap) => owners.includes(tap.device))
           .flatMap((tap) => {
-            const planet = launchOf(tap, scale, camera, sky);
+            const planet = launchOf(tap, scale, camera);
             return planet ? [{ key: `${tap.device}:${tap.at}`, planet, skin: skinOf(tap.gesture!.from) }] : [];
           });
         for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
@@ -710,6 +733,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       press(next) {
         press = next;
       },
+      // Por encima del horizonte no hay malla donde apoyar una masa ni de donde lanzar un planeta.
+      accepts: (from) => toSheet(camera, from, 0) !== null,
       toScene(seen) {
         return unzoomed(zoom, seen);
       },
@@ -800,14 +825,14 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         .map(({ device, well }) => {
           // Mientras se hunde ya tiene todo su tamaño (es la misma que se vio crecer bajo el dedo); después se evapora.
           const mass = t - well.born < GROW ? well.mass : massAt(well, t);
-          // Se queda donde estaba el dedo mientras la malla se hunde debajo, y después baja con lo que la hundan otras.
-          const sunk = Math.max(depthAt(dents, well.center), well.profile.depth * well.mass * well.unit);
-          return { color: colorOfDevice(device), skin: undefined as Skin | undefined, radius: SPHERE * mass * scale, ring: 0, seen: toWall(camera, well.center, settledDepth(sunk, deepest)) };
+          // Aparece en el punto de la malla que se tocó y cae con ella a medida que se hunde.
+          const seen = toWall(camera, well.center, settledDepth(depthAt(dents, well.center), deepest));
+          return { color: colorOfDevice(device), skin: undefined as Skin | undefined, radius: SPHERE * mass * sizeOn(well.center), ring: 0, seen };
         })
         .concat(
           planets.map(({ planet, skin, at, left, swallowed }) => {
             const seen = toWall(camera, at, slopeAt(dents, at, deepest).depth);
-            const radius = PLANET_SPHERE * planet.size * seenSize(seen);
+            const radius = PLANET_SPHERE * planet.size * sizeOn(at);
             // Al tragárselo se achica y larga un anillo que se abre.
             return { color: skin.base, skin: skin as Skin | undefined, radius: radius * left, ring: swallowed ? radius * (1 + 2.5 * (1 - left)) : 0, seen };
           }),
@@ -824,18 +849,21 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         const held = press.hold ?? Math.max(0, time - press.since);
         const growing = press.hold === undefined && held < HOLD_FULL;
         const { from, to } = press;
+        // Se muestra donde va a aparecer: sobre la malla en el punto tocado, hundida lo que ya esté ahí.
+        const under = toSheet(camera, press.from, 0);
+        const at = under ? toWall(camera, under, settledDepth(depthAt(dents, under), deepest)) : press.from;
         if (isLaunch({ from, to, hold: held }, scale)) {
           // Un planeta: la esfera crece donde se apoyó el dedo y una flecha de puntos marca hacia dónde va a salir.
           const radius = PLANET_SPHERE * planetSize(held) * seenSize(from);
           const skin = skinOf(from);
           for (let k = 1; k <= ARROW_DOTS; k++) {
             const u = k / ARROW_DOTS;
-            drawSphere({ x: from.x + (to.x - from.x) * u, y: from.y + (to.y - from.y) * u }, PLANET_SPHERE * scale * (k === ARROW_DOTS ? 0.2 : 0.1), pressColor, 0);
+            drawSphere({ x: at.x + (to.x - from.x) * u, y: at.y + (to.y - from.y) * u }, PLANET_SPHERE * seenSize(from) * (k === ARROW_DOTS ? 0.2 : 0.1), pressColor, 0);
           }
-          drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, skin.base, growing ? PLANET_SPHERE * PLANET_SIZE.most * seenSize(from) : 0, skin);
+          drawSphere({ x: at.x, y: at.y - radius * 0.8 }, radius, skin.base, growing ? PLANET_SPHERE * PLANET_SIZE.most * seenSize(from) : 0, skin);
         } else {
-          const radius = SPHERE * tapMass(held) * scale;
-          drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, pressColor, growing ? SPHERE * TAP_MASS.most * scale : 0);
+          const radius = SPHERE * tapMass(held) * seenSize(from);
+          drawSphere({ x: at.x, y: at.y - radius * 0.8 }, radius, pressColor, growing ? SPHERE * TAP_MASS.most * seenSize(from) : 0);
         }
       }
       // Cada parte de la estela se apaga con el tiempo que pasó desde que el planeta estuvo ahí.

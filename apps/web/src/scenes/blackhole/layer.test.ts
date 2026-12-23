@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_DEVICES_PER_ROOM } from '@vitral/shared/protocol';
 import { sceneContent } from '../../director/framing';
-import { HOLD_FULL, lifetimeOf, plainFraming, TAP_MASS, zoomed, zoomFor } from './well';
+import { cameraFor, HOLD_FULL, lifetimeOf, plainFraming, TAP_MASS, zoomed, zoomFor } from './well';
 import { sceneLayer } from '../index';
 import { CATCH_UP, SETTLE_MS } from './index';
 import { STEP } from './planets';
@@ -394,7 +394,8 @@ describe('capa del agujero negro', () => {
       const watched = build();
       const lateComer = build();
       const now = 20 + 1.2 * CATCH_UP * STEP;
-      [watched, lateComer].forEach(({ layer }) => layer.interaction!.setTaps([launch(7, 20, { x: 0.9, y: 0.37 })]));
+      const longLived = { device: 7, at: 20, gesture: { from: { x: 0.1, y: 0.36 }, to: { x: 0.12, y: 0.34 }, hold: 1.5 } };
+      [watched, lateComer].forEach(({ layer }) => layer.interaction!.setTaps([longLived]));
       for (let t = 20; t <= now; t += 0.5) watched.frame(t);
       watched.frame(now);
       lateComer.frame(now);
@@ -487,8 +488,7 @@ describe('capa del agujero negro', () => {
     });
 
     it('la estela queda donde pasó el planeta aunque después se hunda la malla ahí', () => {
-      const nearTheStart = { x: 0.14, y: 0.42 };
-      const massWhereItStarted = { device: 4, at: 24, gesture: { from: nearTheStart, to: nearTheStart, hold: 1 } };
+      const massWhereItStarted = { device: 4, at: 24, gesture: { from: finger, to: finger, hold: 1 } };
       const untouched = build();
       const sunkLater = build();
       untouched.layer.interaction!.setTaps([launch(7, 20)]);
@@ -502,6 +502,32 @@ describe('capa del agujero negro', () => {
       expect(oldPartOf(sunkLater)).toEqual(oldPartOf(untouched));
       untouched.layer.dispose();
       sunkLater.layer.dispose();
+    });
+
+    it('una masa aparece en el punto tocado y cae con la malla sin cambiar de tamaño', () => {
+      const { layer, frame, spheres } = build();
+      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from: finger, to: finger, hold: 2 } }]);
+      frame(20.001);
+      const [startX, startY, startRadius] = spheres()[0]!;
+      frame(21.4);
+      const [sunkX, sunkY, sunkRadius] = spheres()[0]!;
+      layer.dispose();
+
+      expect(Math.hypot(startX! - finger.x, startY! + 0.8 * startRadius! - finger.y)).toBeLessThan(1e-3);
+      expect(sunkY! - startY!).toBeGreaterThan(0.02);
+      expect(sunkRadius).toBeCloseTo(startRadius!, 6);
+      expect(Math.abs(sunkX! - startX!)).toBeLessThan(0.05);
+    });
+
+    it('por encima del horizonte no deja empezar un toque: ahí no hay malla', () => {
+      const { layer } = build();
+      const horizon = cameraFor(screens).horizon;
+      const accepts = layer.interaction!.accepts!;
+      layer.dispose();
+
+      expect(accepts({ x: 0.4, y: horizon - 0.01 })).toBe(false);
+      expect(accepts({ x: 0.4, y: horizon + 0.01 })).toBe(true);
+      expect(accepts(finger)).toBe(true);
     });
 
     it('un saltito atrás del reloj no hace rehacer un vuelo largo', () => {
