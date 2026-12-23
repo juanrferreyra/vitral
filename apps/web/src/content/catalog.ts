@@ -8,6 +8,8 @@ export interface VideoPreset {
 export interface ScenePreset {
   id: string;
   title: string;
+  /** Si el director puede correrla y agrandarla con el encuadre (sin girarla). */
+  framable?: boolean;
 }
 
 /** Videos generados por nosotros (sin derechos de terceros), servidos desde public/videos. */
@@ -22,7 +24,7 @@ export const SCENES: ScenePreset[] = [
   { id: 'hopper', title: 'Saltarín' },
   { id: 'grandprix', title: 'Gran Premio' },
   { id: 'fireworks', title: 'Fuegos artificiales' },
-  { id: 'blackhole', title: 'Agujero negro' },
+  { id: 'blackhole', title: 'Agujero negro', framable: true },
   { id: 'lightning', title: 'Rayo' },
   { id: 'names', title: 'Ola de nombres' },
   { id: 'snake', title: 'Serpiente' },
@@ -30,6 +32,10 @@ export const SCENES: ScenePreset[] = [
 
 export function videoSrc(id: string): string {
   return `${import.meta.env.BASE_URL}videos/${id}.mp4`;
+}
+
+export function findScene(id: string): ScenePreset | undefined {
+  return SCENES.find((s) => s.id === id);
 }
 
 export function findVideo(id: string): VideoPreset | undefined {

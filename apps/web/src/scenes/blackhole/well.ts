@@ -1,4 +1,4 @@
-import { polygonArea, type Vec2 } from '@vitral/shared/geometry';
+import { boundingRect, polygonArea, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
 import type { SceneTap } from '@vitral/shared/protocol';
 import { seededRandom } from '../random';
 
@@ -139,6 +139,42 @@ export function cameraFor(screens: Vec2[][]): Camera {
   const horizon = y0 - HORIZON_GAP * span;
   // El horizonte es donde se ve el fondo infinito de la malla: a distance·cos/sin por encima del ojo.
   return { eye: { x: (x0 + x1) / 2, y: horizon + (distance * cos) / sin }, distance, cos, sin, base: y1, horizon };
+}
+
+/**
+ * Cómo corre y agranda el encuadre del director la escena entera: un punto de la escena se ve en `scale · p + offset`.
+ * No gira, así todo sale de sumas y productos, que dan lo mismo en todos los navegadores.
+ */
+export interface Zoom {
+  scale: number;
+  offset: Vec2;
+}
+
+export const NO_ZOOM: Zoom = { scale: 1, offset: { x: 0, y: 0 } };
+
+/** Encuadre con el que una escena se ve tal cual: el rectángulo que encierra las pantallas. */
+export function plainFraming(screens: Vec2[][]): RotatedRect {
+  return { ...boundingRect(screens.flat()), rotation: 0 };
+}
+
+/** El encuadre del director lleva el rectángulo de `plainFraming` a `framing`, sin girarlo. */
+export function zoomFor(screens: Vec2[][], framing: RotatedRect): Zoom {
+  const plain = plainFraming(screens);
+  const scale = framing.width / plain.width;
+  if (!(scale > 0) || !Number.isFinite(scale)) return NO_ZOOM;
+  const [from, to] = [
+    { x: plain.x + plain.width / 2, y: plain.y + plain.height / 2 },
+    { x: framing.x + framing.width / 2, y: framing.y + framing.height / 2 },
+  ];
+  return { scale, offset: { x: to.x - scale * from.x, y: to.y - scale * from.y } };
+}
+
+export function zoomed(zoom: Zoom, p: Vec2): Vec2 {
+  return { x: zoom.scale * p.x + zoom.offset.x, y: zoom.scale * p.y + zoom.offset.y };
+}
+
+export function unzoomed(zoom: Zoom, seen: Vec2): Vec2 {
+  return { x: (seen.x - zoom.offset.x) / zoom.scale, y: (seen.y - zoom.offset.y) / zoom.scale };
 }
 
 /** Dónde se ve en el lienzo el punto `p` de la malla hundido `depth`. El shader hace la misma cuenta. */

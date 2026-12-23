@@ -10,7 +10,7 @@
   import { listenMotion, motionNeedsPermission, requestMotionPermission } from '../motion/sensors';
   import { MotionTracker, type MotionState } from '../motion/tracker';
   import { SyncedVideo } from '../playback/syncedVideo';
-  import { imageLayer, videoLayer, type FramedLayer } from '../render/layers';
+  import { imageLayer, videoLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
   import { WarpedRenderer, type Layer, type Press, type TapHint } from '../render/warpedRenderer';
   import { sceneLayer } from '../scenes';
@@ -90,7 +90,10 @@
   let lastSent = -Infinity;
   /** Una perspectiva extrema puede mandar el punto al infinito, y la sala rechazaría el toque entero. */
   const onCanvas = (p: Vec2) => Math.abs(p.x) <= CANVAS_LIMIT && Math.abs(p.y) <= CANVAS_LIMIT;
-  const canvasPoint = (event: PointerEvent) => project(screenToCanvas!, { x: event.clientX / width, y: event.clientY / height });
+  const canvasPoint = (event: PointerEvent) => {
+    const seen = project(screenToCanvas!, { x: event.clientX / width, y: event.clientY / height });
+    return layer?.interaction?.toScene?.(seen) ?? seen;
+  };
 
   function pressStart(event: PointerEvent) {
     const interaction = layer?.interaction;
@@ -270,6 +273,7 @@
       video = null;
       pressing = null;
       layer = buildLayer(content, room.framing ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 });
+      if (content.kind === 'scene' && room.framing) layer?.setFraming?.(room.framing);
       renderer!.setLayer(layer);
       sound = layer?.audio ? new SoundDirector(layer.audio) : null;
       layer?.interaction?.setTaps(JSON.parse(tapsKey));
@@ -296,7 +300,7 @@
     if (!renderer || !framingKey) return;
     const framing = JSON.parse(framingKey) as RotatedRect;
     untrack(() => {
-      (layer as FramedLayer | null)?.setFraming?.(framing);
+      layer?.setFraming?.(framing);
       renderer!.render();
     });
   });

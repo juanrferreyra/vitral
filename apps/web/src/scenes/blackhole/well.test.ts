@@ -37,6 +37,11 @@ import {
   viewBounds,
   wellsAt,
   type Well,
+  NO_ZOOM,
+  plainFraming,
+  unzoomed,
+  zoomed,
+  zoomFor,
 } from './well';
 
 function screenAt(x: number, y: number, width = 0.2, height = 0.12): Vec2[] {
@@ -129,6 +134,33 @@ describe('masas que se evaporan', () => {
 
     expect(depthOnNeighbor(1)).toBe(0);
     expect(depthOnNeighbor(3)).toBeGreaterThan(0);
+  });
+});
+
+describe('encuadre de la escena', () => {
+  const screens = [screenAt(0, 0.3, 0.2, 0.12), screenAt(0.3, 0.32, 0.2, 0.12)];
+  const plain = plainFraming(screens);
+
+  it('el encuadre de arranque no corre ni agranda nada', () => {
+    expect(zoomFor(screens, plain)).toEqual({ scale: 1, offset: { x: 0, y: 0 } });
+  });
+
+  it('lleva el rectángulo del armado al del encuadre, sin girarlo, y vuelve exacto', () => {
+    const shiftedAndHalved = { x: 0.2, y: 0.5, width: plain.width / 2, height: plain.height / 2, rotation: 0.7 };
+    const zoom = zoomFor(screens, shiftedAndHalved);
+    const corner = zoomed(zoom, { x: plain.x, y: plain.y });
+    const insideTheScene = { x: 0.37, y: 0.35 };
+
+    expect(zoom.scale).toBe(0.5);
+    expect(corner.x).toBeCloseTo(0.2, 12);
+    expect(corner.y).toBeCloseTo(0.5, 12);
+    expect(unzoomed(zoom, zoomed(zoom, insideTheScene)).x).toBeCloseTo(insideTheScene.x, 12);
+    expect(unzoomed(zoom, zoomed(zoom, insideTheScene)).y).toBeCloseTo(insideTheScene.y, 12);
+  });
+
+  it('un encuadre sin ancho deja la escena tal cual', () => {
+    expect(zoomFor(screens, { ...plain, width: 0 })).toBe(NO_ZOOM);
+    expect(zoomFor(screens, { ...plain, width: Number.NaN })).toBe(NO_ZOOM);
   });
 });
 

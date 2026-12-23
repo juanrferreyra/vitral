@@ -8,6 +8,7 @@ import {
   type Vec2,
 } from '@vitral/shared/geometry';
 import { screenHomography, type Content, type RoomState } from '@vitral/shared/protocol';
+import { plainFraming } from '../scenes/blackhole/well';
 
 const MIN_SIZE = 0.01;
 
@@ -21,15 +22,16 @@ function withCenter(c: Vec2, width: number, height: number, rotation: number): R
 
 /**
  * Pellizco con dos dedos: escala, rotación y traslación a la vez, de modo que los puntos del contenido
- * que estaban bajo cada dedo sigan bajo ese dedo. Con un dedo (a = b) queda en traslación pura.
+ * que estaban bajo cada dedo sigan bajo ese dedo. Con un dedo (a = b) queda en traslación pura. Con `upright` no gira:
+ * escala alrededor del punto medio de los dedos y lo sigue.
  */
-export function pinch(f: RotatedRect, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2): RotatedRect {
+export function pinch(f: RotatedRect, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2, upright = false): RotatedRect {
   const prev = { x: prevB.x - prevA.x, y: prevB.y - prevA.y };
   const cur = { x: curB.x - curA.x, y: curB.y - curA.y };
   const prevLength = Math.hypot(prev.x, prev.y);
   const twoFingers = prevLength > 1e-9;
   const s = twoFingers ? Math.max(Math.hypot(cur.x, cur.y) / prevLength, MIN_SIZE / Math.min(f.width, f.height)) : 1;
-  const turn = twoFingers ? Math.atan2(cur.y, cur.x) - Math.atan2(prev.y, prev.x) : 0;
+  const turn = twoFingers && !upright ? Math.atan2(cur.y, cur.x) - Math.atan2(prev.y, prev.x) : 0;
   const midPrev = { x: (prevA.x + prevB.x) / 2, y: (prevA.y + prevB.y) / 2 };
   const midCur = { x: (curA.x + curB.x) / 2, y: (curA.y + curB.y) / 2 };
   const c = center(f);
@@ -67,6 +69,11 @@ export function calibratedQuads(room: RoomState): Vec2[][] {
 /** Encuadre inicial: el contenido cubre todas las pantallas, sin rotar. */
 export function coverScreens(quads: Vec2[][], aspect: number): RotatedRect {
   return { ...coverRect(boundingRect(quads.flat()), aspect), rotation: 0 };
+}
+
+/** Encuadre con que arranca un contenido: las escenas se ven tal cual, las imágenes cubren todas las pantallas. */
+export function startFraming(content: Content, quads: Vec2[][], aspect: number): RotatedRect {
+  return content.kind === 'scene' ? plainFraming(quads) : coverScreens(quads, aspect);
 }
 
 /** Las escenas reciben el camino ya calculado: así todas las pantallas recorren exactamente el mismo. */

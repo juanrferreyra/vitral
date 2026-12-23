@@ -454,6 +454,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Saltarín: plataformas móviles.
 - Agujero negro: la malla del espacio-tiempo, un piso en perspectiva que se pierde en el horizonte, se hunde como una sábana elástica donde hay masa. Cada pantalla tiene a ratos una masa de su tamaño que se evapora (la vida crece con el cubo de la masa, como en la radiación de Hawking) y en la más grande hay un agujero negro permanente con disco de acreción y materia que cae en espiral. La malla se corre pero los pozos quedan quietos, y lo que queda tapado se ve tenue. ✅
   - Mantener apretada la pantalla suma una masa: una esfera del color de la pantalla crece bajo el dedo y al soltar se hunde en la malla; cuanto más se mantiene, más grande y más dura. El toque viaja con el punto, el arrastre y la duración. ✅
+  - El director la encuadra como a la imagen de prueba (correrla y agrandarla, sin girarla): así puede bajar el horizonte hasta las pantallas. Los toques viajan ya llevados a la malla, así ningún encuadre posterior los mueve. ✅
   - Próximo: deslizar antes de mantener para lanzar planetas, con física determinista de paso fijo.
 - Rayo: tormenta con nubes y lluvia, rayos que saltan entre pantallas vecinas e iluminan las nubes, con chasquido y trueno; tocar tu pantalla lanza un rayo de tu color hacia una vecina. ✅
 - Ola de nombres: un cartel de LEDs que corre por todas las pantallas en el orden del camino, con los nombres de la sala cada uno en el color de su pantalla, ondulando como una bandera. ✅

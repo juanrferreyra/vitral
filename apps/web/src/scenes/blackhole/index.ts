@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
+import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_TAPS_PER_DEVICE, TAP_INTERVAL_MS, TAP_LEAD_MS, type Content, type SceneTap } from '@vitral/shared/protocol';
 import { colorFor } from '../../lib/device';
 import type { Layer, Press } from '../../render/warpedRenderer';
@@ -18,6 +18,7 @@ import {
   infallAt,
   infallSeen,
   massAt,
+  NO_ZOOM,
   placeHole,
   SETTLE_CAP,
   SETTLE_KNEE,
@@ -29,8 +30,10 @@ import {
   tapWell,
   toSheet,
   toWall,
+  unzoomed,
   viewBounds,
   wellsAt,
+  zoomFor,
   type Circle,
   type Dent,
   type Well,
@@ -54,6 +57,12 @@ const MAX_VERTICES = 150_000;
  */
 const VIEW_ROOM = 1.2;
 /**
+ * Mientras el director arrastra el encuadre, la malla se arma con mucho más margen (y menos detalle) para no rearmarla
+ * a cada rato; cuando el encuadre se queda quieto este tiempo (ms), se rearma con todo el detalle.
+ */
+const DRAG_ROOM = 2.5;
+export const SETTLE_MS = 300;
+/**
  * Cuántos pozos puede dibujar el shader a la vez: el agujero, uno por pantalla y los que dejan los toques, que si son
  * más quedan afuera los más viejos. Son dos vec4 por pozo, y WebGL2 asegura 256 para todo el shader de vértices.
  */
@@ -67,8 +76,6 @@ const PRESS_TIMEOUT = 3;
  * dibujar el shader y las masas de las pantallas siempre tienen lugar.
  */
 const TAPS_PER_SCREEN = 6;
-/** Cuánto puede caer un toque fuera de la pantalla de quien lo hizo (relativo a su tamaño), por el giro medido. */
-const TAP_MARGIN = 0.15;
 /**
  * Onda que larga cada masa al aparecer: velocidad y largo (relativos al tamaño de una pantalla en la malla), alto
  * (relativo a la hondura), cuánto tarda en levantarse y cuánto dura.
@@ -323,16 +330,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   let taps: SceneTap[] = [];
   let tapped: { device: number; well: Well }[] = [];
   let press: Press | null = null;
-  // Un toque solo vale sobre la pantalla de quien lo hizo (con un poco de margen): si no, cualquiera pondría masas en
-  // la pantalla de otro, o lejísimos, ocupando lugar.
-  const roomy = screens.map((quad) => {
-    const middle = { x: quad.reduce((sum, p) => sum + p.x, 0) / quad.length, y: quad.reduce((sum, p) => sum + p.y, 0) / quad.length };
-    return quad.map((p) => ({ x: middle.x + (p.x - middle.x) * (1 + TAP_MARGIN), y: middle.y + (p.y - middle.y) * (1 + TAP_MARGIN) }));
-  });
-  const ownScreen = (device: number, at: Vec2) => {
-    const screen = owners.indexOf(device);
-    return screen >= 0 && insideQuad(roomy[screen]!, at);
-  };
+  let zoom = NO_ZOOM;
+  let view: Vec2[] | null = null;
   let pressColor = new THREE.Color('#ffffff');
   // El disco se dibuja en un cuadrado que tiene que alcanzar para la elipse que se ve, torcida por la perspectiva; se
   // mide hundido de más, porque las masas que pasan cerca lo hunden y lo agrandan.
@@ -469,6 +468,17 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   balls.renderOrder = 4;
   root.add(plane, hidden, throat, matter, balls);
 
+  /** Arma la malla para lo que ve la pantalla, llevado a la escena sin el encuadre. */
+  function fitView(view: Vec2[], dragging = false): void {
+    const seen = enclosingCircle(view.map((p) => unzoomed(zoom, p)));
+    // Si lo que se ve entra en el círculo armado, alcanza; se rearma si se sale o si sobra tanto que se pierde detalle.
+    const inside = built && Math.hypot(seen.center.x - built.center.x, seen.center.y - built.center.y) + seen.radius <= built.radius;
+    if (inside && (dragging || seen.radius * VIEW_ROOM * VIEW_ROOM > built!.radius)) return;
+    built = { center: seen.center, radius: seen.radius * (dragging ? DRAG_ROOM : VIEW_ROOM) };
+    buildSheet(built);
+  }
+  let settle: ReturnType<typeof setTimeout> | undefined;
+
   function buildSheet(circle: Circle): void {
     const bounds = viewBounds(camera, circle, deepest);
     let next = new THREE.BufferGeometry();
@@ -498,7 +508,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       setTaps(next) {
         taps = next;
         tapped = next
-          .filter((tap) => tap.gesture && ownScreen(tap.device, tap.gesture.from))
+          // No se puede comprobar que cayó en la pantalla de quien tocó: el punto viene sin el encuadre que tenía al tocar.
+          .filter((tap) => owners.includes(tap.device))
           .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera) }))
           .filter((entry): entry is { device: number; well: Well } => entry.well !== null);
       },
@@ -517,14 +528,22 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       press(next) {
         press = next;
       },
+      toScene(seen) {
+        return unzoomed(zoom, seen);
+      },
     },
-    setView(view) {
-      const seen = enclosingCircle(view);
-      // Si lo que se ve entra en el círculo armado, alcanza; se rearma si se sale o si sobra tanto que se pierde detalle.
-      const fits = built && Math.hypot(seen.center.x - built.center.x, seen.center.y - built.center.y) + seen.radius <= built.radius && seen.radius * VIEW_ROOM * VIEW_ROOM > built.radius;
-      if (fits) return;
-      built = { center: seen.center, radius: seen.radius * VIEW_ROOM };
-      buildSheet(built);
+    setFraming(framing) {
+      zoom = zoomFor(screens, framing);
+      root.scale.set(zoom.scale, zoom.scale, 1);
+      root.position.set(zoom.offset.x, zoom.offset.y, 0);
+      if (!view) return;
+      fitView(view, true);
+      clearTimeout(settle);
+      settle = setTimeout(() => view && fitView(view), SETTLE_MS);
+    },
+    setView(next) {
+      view = next;
+      fitView(next);
     },
     update({ time, pixelWidth, pixelHeight }) {
       const t = Math.max(0, time);
@@ -606,6 +625,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       spheres.attributes.aPaint!.needsUpdate = true;
     },
     dispose() {
+      clearTimeout(settle);
       spheres.dispose();
       sphereMaterial.dispose();
       sheet.dispose();

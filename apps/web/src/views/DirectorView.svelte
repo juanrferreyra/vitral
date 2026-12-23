@@ -6,7 +6,8 @@
   import DetectorWorker from '../calibration/detector.worker?worker';
   import { MarkerAccumulator, solveCalibration, type DeviceSolution } from '../calibration/solve';
   import { coverScreens, pinch, rotateAround, zoomAround } from '../director/framing';
-  import { findVideo } from '../content/catalog';
+  import { findScene, findVideo } from '../content/catalog';
+  import { cameraFor, zoomed, zoomFor } from '../scenes/blackhole/well';
   import { colorFor } from '../lib/device';
   import { TEST_IMAGE_ASPECT, testImage } from '../render/testImage';
   import type { RoomClient } from '../net/roomClient.svelte';
@@ -108,8 +109,10 @@
     const content = room.content;
     if (!content) return;
     if (content.kind === 'scene') {
+      if (editing && framing && content.screens?.length) return drawSceneFraming(ctx, m, content.screens, framing);
       if (!showOutlines) return;
-      const line = splinePolyline(content.path.points, content.path.closed).map((p) => canvasToView(p, m));
+      const zoom = framing && content.screens?.length && findScene(content.id)?.framable ? zoomFor(content.screens, framing) : null;
+      const line = splinePolyline(content.path.points, content.path.closed).map((p) => canvasToView(zoom ? zoomed(zoom, p) : p, m));
       ctx.setLineDash([8, 8]);
       ctx.lineWidth = 2;
       ctx.strokeStyle = 'rgba(255,255,255,0.7)';
@@ -152,6 +155,32 @@
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#fff';
     ctx.stroke();
+  }
+
+  /** Encuadre de una escena: el rectángulo que ocupaba el armado y, en punteado, dónde queda el horizonte de la malla. */
+  function drawSceneFraming(ctx: CanvasRenderingContext2D, m: ReturnType<typeof viewMapping>, screens: Vec2[][], framing: RotatedRect) {
+    const corners = rotatedCorners(framing).map((p) => canvasToView(p, m));
+    ctx.beginPath();
+    corners.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(124,92,255,0.18)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+    const horizon = zoomed(zoomFor(screens, framing), { x: 0, y: cameraFor(screens).horizon }).y;
+    const [left, right] = [canvasToView({ x: framing.x, y: horizon }, m), canvasToView({ x: framing.x + framing.width, y: horizon }, m)];
+    ctx.setLineDash([10, 6]);
+    ctx.strokeStyle = '#ffd54a';
+    ctx.beginPath();
+    ctx.moveTo(left.x, left.y);
+    ctx.lineTo(right.x, right.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = '600 14px system-ui';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffd54a';
+    ctx.fillText('Horizonte', left.x + 6, left.y - 6);
   }
 
   function drawOverlay() {
@@ -248,9 +277,12 @@
     client.send({ type: 'setFraming', framing: localFraming });
   }
 
+  /** Las escenas no giran con el encuadre: así todas las pantallas hacen la misma cuenta, sin senos ni cosenos. */
+  const upright = $derived(room.content?.kind === 'scene');
+
   /** Hasta ~10 actualizaciones por segundo: las pantallas siguen el gesto en vivo sin saturar la sala. */
   function queueFraming(next: RotatedRect) {
-    localFraming = next;
+    localFraming = upright ? { ...next, rotation: 0 } : next;
     drawOverlay();
     const wait = 100 - (performance.now() - lastSentAt);
     clearTimeout(sendTimer);
@@ -271,7 +303,7 @@
     const previous = new Map(pointers);
     pointers.set(event.pointerId, viewToCanvas(event));
     const [a, b = a] = [...pointers.keys()].slice(0, 2);
-    queueFraming(pinch(framing, previous.get(a!)!, previous.get(b!)!, pointers.get(a!)!, pointers.get(b!)!));
+    queueFraming(pinch(framing, previous.get(a!)!, previous.get(b!)!, pointers.get(a!)!, pointers.get(b!)!, upright));
   }
 
   function onPointerUp(event: PointerEvent) {
@@ -289,6 +321,7 @@
     // Con Shift, varios navegadores y macOS convierten la rueda en scroll horizontal: el valor llega en deltaX.
     const delta = (event.deltaY || event.deltaX) * (WHEEL_UNIT[event.deltaMode] ?? 1);
     const anchor = viewToCanvas(event);
+    if (event.shiftKey && upright) return;
     queueFraming(event.shiftKey ? rotateAround(framing, anchor, delta * 0.002) : zoomAround(framing, anchor, Math.exp(-delta * 0.0015)));
   }
 

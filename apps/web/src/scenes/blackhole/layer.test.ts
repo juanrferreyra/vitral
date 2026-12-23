@@ -1,9 +1,11 @@
 import type * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_DEVICES_PER_ROOM } from '@vitral/shared/protocol';
 import { sceneContent } from '../../director/framing';
+import { plainFraming, zoomed, zoomFor } from './well';
 import { sceneLayer } from '../index';
+import { SETTLE_MS } from './index';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -57,6 +59,109 @@ describe('capa del agujero negro', () => {
     expect(afterSmallMoves).toBe(first);
     expect(sheetOf()).not.toBe(first);
     layer.dispose();
+  });
+
+  describe('encuadre', () => {
+    const screens = layouts['tres pantallas'];
+    const plain = plainFraming(screens);
+    const lowerAndBigger = { x: plain.x - 0.1, y: plain.y + 0.15, width: plain.width * 1.5, height: plain.height * 1.5, rotation: 0 };
+    const build = () => {
+      const layer = sceneLayer(sceneContent('blackhole', screens, 7, [4, 7, 9]))!;
+      const frame = (time: number) => layer.update?.({ time, pixelWidth: 640, pixelHeight: 360 });
+      const dents = () => ((layer.object.children[0] as THREE.Mesh).material as THREE.ShaderMaterial).uniforms.uDents!.value.map((dent: THREE.Vector4) => dent.toArray());
+      const sheetOf = () => (layer.object.children[0] as THREE.Mesh).geometry;
+      const firstSphere = () => Array.from(((layer.object.children[4] as THREE.Mesh).geometry.attributes.aSphere!.array as Float32Array).slice(0, 3));
+      return { layer, frame, dents, sheetOf, firstSphere };
+    };
+
+    it('con el encuadre de arranque la escena se ve tal cual', () => {
+      const { layer } = build();
+      const finger = { x: 0.4, y: 0.38 };
+      layer.setFraming!(plain);
+
+      expect(layer.object.scale.toArray()).toEqual([1, 1, 1]);
+      expect(layer.object.position.x).toBeCloseTo(0, 12);
+      expect(layer.object.position.y).toBeCloseTo(0, 12);
+      expect(layer.interaction!.toScene!(finger).x).toBeCloseTo(finger.x, 12);
+      expect(layer.interaction!.toScene!(finger).y).toBeCloseTo(finger.y, 12);
+      layer.dispose();
+    });
+
+    it('corre y agranda la escena entera, y un punto tocado vuelve a la escena sin el encuadre', () => {
+      const { layer } = build();
+      const sceneSpot = { x: 0.42, y: 0.36 };
+      layer.setFraming!(lowerAndBigger);
+      const seen = zoomed(zoomFor(screens, lowerAndBigger), sceneSpot);
+      const back = layer.interaction!.toScene!(seen);
+
+      expect(layer.object.scale.x).toBeCloseTo(1.5, 12);
+      expect(layer.object.position.x + layer.object.scale.x * sceneSpot.x).toBeCloseTo(seen.x, 12);
+      expect(layer.object.position.y + layer.object.scale.y * sceneSpot.y).toBeCloseTo(seen.y, 12);
+      expect(back.x).toBeCloseTo(sceneSpot.x, 12);
+      expect(back.y).toBeCloseTo(sceneSpot.y, 12);
+      layer.dispose();
+    });
+
+    it('cambiar el encuadre no mueve los pozos de la malla, ni los de las masas ya tocadas', () => {
+      const { layer, frame, dents } = build();
+      const finger = { x: 0.4, y: 0.38 };
+      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from: finger, to: finger, hold: 2 } }]);
+      frame(25);
+      const before = dents();
+      layer.setFraming!(lowerAndBigger);
+      frame(25);
+
+      expect(dents()).toEqual(before);
+      layer.dispose();
+    });
+
+    it('al alejar el encuadre la pantalla rearma la malla para todo lo que pasa a ver', () => {
+      const { layer, sheetOf } = build();
+      const farther = { x: plain.x + plain.width * 0.25, y: plain.y + plain.height * 0.25, width: plain.width * 0.5, height: plain.height * 0.5, rotation: 0 };
+      layer.setView!(screens[1]!);
+      const near = sheetOf();
+      layer.setFraming!(plain);
+      const unchanged = sheetOf();
+      layer.setFraming!(farther);
+      const far = sheetOf();
+      const widthOf = (geometry: THREE.BufferGeometry) => {
+        geometry.computeBoundingBox();
+        return geometry.boundingBox!.max.x - geometry.boundingBox!.min.x;
+      };
+
+      expect(unchanged).toBe(near);
+      expect(far).not.toBe(near);
+      expect(widthOf(far)).toBeGreaterThan(1.5 * widthOf(near));
+      layer.dispose();
+    });
+
+    it('mientras se arrastra el encuadre casi no rearma la malla, y al quedarse quieto la rearma con todo el detalle', () => {
+      vi.useFakeTimers();
+      const { layer, sheetOf } = build();
+      layer.setView!(screens[1]!);
+      const sheets = new Set([sheetOf()]);
+      const dragged = (k: number) => ({ ...plain, x: plain.x + k * 0.01, y: plain.y + k * 0.01 });
+      for (let k = 1; k <= 10; k++) {
+        layer.setFraming!(dragged(k));
+        vi.advanceTimersByTime(100);
+        sheets.add(sheetOf());
+      }
+      const whileDragging = sheetOf();
+      const verticesOf = (geometry: THREE.BufferGeometry) => geometry.attributes.position!.count;
+      const areaOf = (geometry: THREE.BufferGeometry) => {
+        geometry.computeBoundingBox();
+        const box = geometry.boundingBox!;
+        return (box.max.x - box.min.x) * (box.max.y - box.min.y);
+      };
+      vi.advanceTimersByTime(SETTLE_MS);
+      const settled = sheetOf();
+      layer.dispose();
+      vi.useRealTimers();
+
+      expect(sheets.size).toBeLessThanOrEqual(3);
+      expect(settled).not.toBe(whileDragging);
+      expect(verticesOf(settled) / areaOf(settled)).toBeGreaterThan(2 * (verticesOf(whileDragging) / areaOf(whileDragging)));
+    });
   });
 
   describe('masas que se suman tocando', () => {
@@ -176,16 +281,16 @@ describe('capa del agujero negro', () => {
       layer.dispose();
     });
 
-    it('un toque fuera de la pantalla de quien lo hizo no suma masa', () => {
+    it('la masa de un dueño vale aunque caiga lejos de su pantalla, porque con el encuadre su pantalla puede ver otra parte', () => {
       const { layer, frame, dentCount } = build();
-      const onSomeoneElses = { device: 7, at: 20, gesture: { from: { x: 0.05, y: 0.35 }, to: { x: 0.05, y: 0.35 }, hold: 2 } };
+      const farFromScreenOfSeven = { x: 0.05, y: 0.35 };
       frame(23);
       const untouched = dentCount();
 
-      layer.interaction!.setTaps([onSomeoneElses]);
+      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from: farFromScreenOfSeven, to: farFromScreenOfSeven, hold: 2 } }]);
       frame(23);
 
-      expect(dentCount()).toBe(untouched);
+      expect(dentCount()).toBe(untouched + 1);
       layer.dispose();
     });
 

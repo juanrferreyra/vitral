@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { RotatedRect } from '@vitral/shared/geometry';
   import { contentKey, type Content } from '@vitral/shared/protocol';
-  import { SCENES, VIDEOS, findVideo } from '../content/catalog';
-  import { calibratedQuads, calibratedScreens, coverScreens, sceneContent } from '../director/framing';
+  import { SCENES, VIDEOS, findScene, findVideo } from '../content/catalog';
+  import { calibratedQuads, calibratedScreens, sceneContent, startFraming } from '../director/framing';
   import { TEST_IMAGE_ASPECT } from '../render/testImage';
   import type { RoomClient } from '../net/roomClient.svelte';
 
@@ -27,7 +27,7 @@
     content?.kind === 'video' ? `video:${content.id}` : content?.kind === 'scene' ? `scene:${content.id}` : 'testImage',
   );
   const playable = $derived(content?.kind === 'video' || content?.kind === 'scene');
-  const framable = $derived(content?.kind === 'testImage' || content?.kind === 'video');
+  const framable = $derived(content?.kind === 'testImage' || content?.kind === 'video' || (content?.kind === 'scene' && !!findScene(content.id)?.framable));
   const playing = $derived(room.playback?.playing ?? false);
   const screens = $derived(room.devices.filter((d) => d.id !== client.you && d.connected && d.calibration?.homography));
   const loaded = $derived(content ? screens.filter((d) => d.assetReady === contentKey(content)).length : 0);
@@ -48,7 +48,7 @@
           ? sceneContent(id!, quads, Math.floor(Math.random() * 2 ** 31), screens.map((screen) => screen.owner))
           : { kind: 'testImage' };
     editing = false;
-    client.send({ type: 'setContent', content: next, framing: coverScreens(quads, aspectOf(next)) });
+    client.send({ type: 'setContent', content: next, framing: startFraming(next, quads, aspectOf(next)) });
   }
 </script>
 
@@ -89,7 +89,7 @@
   {#if editing && content}
     <button
       class="secondary small"
-      onclick={() => onFraming(coverScreens(calibratedQuads(room), aspectOf(content)))}
+      onclick={() => onFraming(startFraming(content, (content.kind === 'scene' && content.screens) || calibratedQuads(room), aspectOf(content)))}
     >
       Centrar
     </button>

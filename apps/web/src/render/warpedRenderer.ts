@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { canvasToClipMatrix, screenQuad, type Mat3, type Vec2 } from '@vitral/shared/geometry';
+import { canvasToClipMatrix, screenQuad, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
 import type { SceneTap } from '@vitral/shared/protocol';
 import type { SceneAudio } from '../audio/cues';
 
@@ -42,6 +42,11 @@ export interface SceneInteraction {
   press?(press: Press | null): void;
   /** Si la escena usa dónde se tocó: entonces los toques simples también llevan el punto. */
   aims?: boolean;
+  /**
+   * Para las escenas que se encuadran: lleva un punto del lienzo a la escena sin el encuadre de ahora. El toque viaja
+   * así, para que un encuadre posterior no lo mueva ni dependa de cuándo le llegó a cada pantalla.
+   */
+  toScene?(seen: Vec2): Vec2;
 }
 
 /** Nombre con el que se sumó a la sala cada pantalla, por su número. */
@@ -67,6 +72,8 @@ export interface Layer {
    * al armarla, si ya se sabe, y cada vez que cambia.
    */
   setView?(view: Vec2[]): void;
+  /** Para lo que el director encuadra: se llama al armarlo, si ya hay encuadre, y cada vez que cambia. */
+  setFraming?(framing: RotatedRect): void;
   dispose(): void;
 }
 
