@@ -56,6 +56,7 @@
   let appliedAngle = 0;
 
   const tapsKey = $derived(JSON.stringify(room.taps ?? []));
+  const namesKey = $derived(JSON.stringify(room.devices.map(({ number, name }) => ({ number, name })).sort((a, b) => a.number - b.number)));
   /** Se consulta cada tanto y no en cada cuadro: es un texto, no hace falta más. */
   const HINT_INTERVAL_MS = 250;
   let hint = $state<TapHint | null>(null);
@@ -213,9 +214,15 @@
       renderer!.setLayer(layer);
       sound = layer?.audio ? new SoundDirector(layer.audio) : null;
       layer?.interaction?.setTaps(JSON.parse(tapsKey));
+      layer?.setNames?.(JSON.parse(namesKey));
       refreshHint();
       applyHomography();
     });
+  });
+
+  $effect(() => {
+    const names = JSON.parse(namesKey);
+    untrack(() => layer?.setNames?.(names));
   });
 
   $effect(() => {

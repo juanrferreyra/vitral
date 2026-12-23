@@ -27,6 +27,12 @@ export interface SceneInteraction {
   hint(device: number, time: number): TapHint | null;
 }
 
+/** Nombre con el que se sumó a la sala cada pantalla, por su número. */
+export interface RoomName {
+  number: number;
+  name: string;
+}
+
 /** Algo que se dibuja en coordenadas del lienzo. */
 export interface Layer {
   object: THREE.Object3D;
@@ -37,6 +43,8 @@ export interface Layer {
   /** Sonidos de la escena (ver SoundDirector). */
   audio?: SceneAudio;
   interaction?: SceneInteraction;
+  /** Para las escenas que muestran los nombres de la sala: se llama al armarla y cada vez que cambian. */
+  setNames?(names: RoomName[]): void;
   dispose(): void;
 }
 

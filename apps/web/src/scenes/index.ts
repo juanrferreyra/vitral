@@ -3,6 +3,7 @@ import type { Layer } from '../render/warpedRenderer';
 import { blackHoleLayer } from './blackhole';
 import { fireworksLayer } from './fireworks';
 import { lightningLayer } from './lightning';
+import { namesLayer } from './names';
 import { grandPrixLayer } from './grandprix';
 import { hopperLayer } from './hopper';
 import { riverLayer } from './river';
@@ -16,6 +17,7 @@ const FACTORIES: Record<string, (content: SceneContent) => Layer | null> = {
   fireworks: fireworksLayer,
   blackhole: blackHoleLayer,
   lightning: lightningLayer,
+  names: namesLayer,
 };
 
 export function sceneLayer(content: SceneContent): Layer | null {
