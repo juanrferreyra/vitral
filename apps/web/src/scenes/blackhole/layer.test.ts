@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_DEVICES_PER_ROOM } from '@vitral/shared/protocol';
 import { sceneContent } from '../../director/framing';
-import { plainFraming, zoomed, zoomFor } from './well';
+import { HOLD_FULL, lifetimeOf, plainFraming, TAP_MASS, zoomed, zoomFor } from './well';
 import { sceneLayer } from '../index';
-import { SETTLE_MS } from './index';
+import { CATCH_UP, SETTLE_MS } from './index';
+import { STEP } from './planets';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -326,6 +327,158 @@ describe('capa del agujero negro', () => {
       expect(untouched).toBeLessThan(64);
       expect(dentsNow(untouched)).toEqual(screensOwn);
       layer.dispose();
+    });
+  });
+  describe('planetas', () => {
+    const screens = layouts['tres pantallas'];
+    const owners = [4, 7, 9];
+    const finger = { x: 0.1, y: 0.37 };
+    const aimed = { x: 0.13, y: 0.355 };
+    const launch = (device: number, at: number, from = finger) => ({ device, at, gesture: { from, to: { x: from.x + aimed.x - finger.x, y: from.y + aimed.y - finger.y }, hold: 1.5 } });
+    const build = () => {
+      const layer = sceneLayer(sceneContent('blackhole', screens, 7, owners))!;
+      const frame = (time: number) => layer.update?.({ time, pixelWidth: 640, pixelHeight: 360 });
+      const dentCount = () => ((layer.object.children[0] as THREE.Mesh).material as THREE.ShaderMaterial).uniforms.uCount!.value as number;
+      const spheres = () => {
+        const array = (layer.object.children[4] as THREE.Mesh).geometry.attributes.aSphere!.array as Float32Array;
+        return Array.from({ length: array.length / 12 }, (_, slot) => Array.from(array.slice(slot * 12, slot * 12 + 3))).filter(([, , radius]) => radius! > 0);
+      };
+      return { layer, frame, dentCount, spheres };
+    };
+
+    it('deslizar y mantener lanza un planeta que se mueve, sin sumar una masa quieta', () => {
+      const { layer, frame, dentCount, spheres } = build();
+      frame(21);
+      const [dentsBefore, spheresBefore] = [dentCount(), spheres().length];
+      layer.interaction!.setTaps([launch(7, 20)]);
+      frame(21);
+      const [first] = spheres();
+      frame(21.5);
+      const [later] = spheres();
+
+      expect(dentCount()).toBe(dentsBefore + 1);
+      expect(spheres().length).toBe(spheresBefore + 1);
+      expect(Math.hypot(later![0]! - first![0]!, later![1]! - first![1]!)).toBeGreaterThan(0.001);
+      layer.dispose();
+    });
+
+    it('mientras se mantiene apretado y deslizado se ve el planeta y la flecha hacia donde va a salir', () => {
+      const { layer, frame, spheres } = build();
+      layer.interaction!.press!({ from: finger, to: aimed, since: 10 });
+      frame(11);
+      const aiming = spheres().length;
+      layer.interaction!.press!({ from: finger, to: finger, since: 10 });
+      frame(11);
+      const holdingStill = spheres().length;
+      layer.dispose();
+
+      expect(holdingStill).toBe(1);
+      expect(aiming).toBeGreaterThan(5);
+    });
+
+    it('una pantalla que entra tarde ve el planeta en el mismo lugar que la que lo vio salir', () => {
+      const watched = build();
+      const lateComer = build();
+      watched.layer.interaction!.setTaps([launch(7, 20)]);
+      lateComer.layer.interaction!.setTaps([launch(7, 20)]);
+      for (let t = 20; t <= 45; t += 1 / 30) watched.frame(t);
+      watched.frame(45);
+      for (let k = 0; k < 10; k++) lateComer.frame(45);
+
+      expect(lateComer.spheres()).toEqual(watched.spheres());
+      watched.layer.dispose();
+      lateComer.layer.dispose();
+    });
+
+    it('una pantalla muy atrasada no muestra el planeta hasta ponerse al día', () => {
+      const watched = build();
+      const lateComer = build();
+      const now = 20 + 1.2 * CATCH_UP * STEP;
+      [watched, lateComer].forEach(({ layer }) => layer.interaction!.setTaps([launch(7, 20, { x: 0.9, y: 0.37 })]));
+      for (let t = 20; t <= now; t += 0.5) watched.frame(t);
+      watched.frame(now);
+      lateComer.frame(now);
+      const firstFrame = lateComer.spheres().length;
+      lateComer.frame(now);
+
+      expect(watched.spheres()).toHaveLength(1);
+      expect(firstFrame).toBe(0);
+      expect(lateComer.spheres()).toEqual(watched.spheres());
+      watched.layer.dispose();
+      lateComer.layer.dispose();
+    });
+
+    it('si la reproducción vuelve atrás, el planeta vuelve a donde estaba en ese momento', () => {
+      const rewound = build();
+      const fresh = build();
+      [rewound, fresh].forEach(({ layer }) => layer.interaction!.setTaps([launch(7, 20)]));
+      for (let t = 20; t <= 32; t += 0.5) rewound.frame(t);
+      rewound.frame(24);
+      fresh.frame(24);
+
+      expect(fresh.spheres()).toHaveLength(1);
+      expect(rewound.spheres()).toEqual(fresh.spheres());
+      rewound.layer.dispose();
+      fresh.layer.dispose();
+    });
+
+    it('una masa larga se sigue viendo aunque su toque llegue antes que uno más viejo y corto', () => {
+      const lasting = { device: 7, at: 30, gesture: { from: { x: 0.65, y: 0.35 }, to: { x: 0.65, y: 0.35 }, hold: HOLD_FULL } };
+      const brief = { device: 7, at: 10, gesture: { from: { x: 0.05, y: 0.35 }, to: { x: 0.05, y: 0.35 }, hold: 0 } };
+      const outOfOrder = build();
+      const inOrder = build();
+      outOfOrder.layer.interaction!.setTaps([lasting, brief]);
+      inOrder.layer.interaction!.setTaps([brief, lasting]);
+      const whileLastingLives = 10 + lifetimeOf(TAP_MASS.most) + 1;
+      outOfOrder.frame(whileLastingLives);
+      inOrder.frame(whileLastingLives);
+      const withoutAnyTap = build();
+      withoutAnyTap.frame(whileLastingLives);
+
+      expect(inOrder.dentCount()).toBe(withoutAnyTap.dentCount() + 1);
+      expect(outOfOrder.dentCount()).toBe(inOrder.dentCount());
+      [outOfOrder, inOrder, withoutAnyTap].forEach(({ layer }) => layer.dispose());
+    });
+
+    it('un saltito atrás del reloj no hace rehacer un vuelo largo', () => {
+      const { layer, frame, spheres } = build();
+      const from = { x: 0.1, y: 0.36 };
+      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from, to: { x: 0.12, y: 0.34 }, hold: 1.5 } }]);
+      for (let t = 20; t <= 85; t += 0.5) frame(t);
+      const before = spheres();
+      frame(84.98);
+      const after = spheres();
+      layer.dispose();
+
+      expect(before).toHaveLength(1);
+      expect(after).toEqual(before);
+    });
+
+    it('de cada pantalla vuelan a la vez solo sus planetas más nuevos', () => {
+      const { layer, frame, spheres } = build();
+      const spot = (k: number) => ({ x: 0.04 + k * 0.012, y: 0.36 });
+      layer.interaction!.setTaps(Array.from({ length: 7 }, (_, k) => launch(7, 20 + k * 1.1, spot(k))));
+      frame(28.4);
+      const flying = spheres().length;
+      layer.dispose();
+
+      expect(flying).toBe(4);
+    });
+
+    it('un toque que llega con un momento ya simulado rehace los vuelos, igual que si hubiera estado desde el principio', () => {
+      const late = build();
+      const fresh = build();
+      const massNearby = { device: 9, at: 22, gesture: { from: { x: 0.42, y: 0.36 }, to: { x: 0.42, y: 0.36 }, hold: 3 } };
+      late.layer.interaction!.setTaps([launch(7, 20)]);
+      for (let t = 20; t <= 30; t += 0.5) late.frame(t);
+      late.layer.interaction!.setTaps([launch(7, 20), massNearby]);
+      fresh.layer.interaction!.setTaps([launch(7, 20), massNearby]);
+      late.frame(30);
+      fresh.frame(30);
+
+      expect(late.spheres()).toEqual(fresh.spheres());
+      late.layer.dispose();
+      fresh.layer.dispose();
     });
   });
 });

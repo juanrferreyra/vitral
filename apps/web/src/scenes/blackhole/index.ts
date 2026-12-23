@@ -3,7 +3,9 @@ import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_TAPS_PER_DEVICE, TAP_INTERVAL_MS, TAP_LEAD_MS, type Content, type SceneTap } from '@vitral/shared/protocol';
 import { colorFor } from '../../lib/device';
 import type { Layer, Press } from '../../render/warpedRenderer';
+import { fly, launchOf, PLANET_LIFE, PLANET_SIZE, planetSize, PULL, slopeAt, startFlight, STEP, type Flight, type Planet, type Sky } from './planets';
 import {
+  autoWells,
   cameraFor,
   deepestOf,
   dentOf,
@@ -17,6 +19,8 @@ import {
   HOLE,
   infallAt,
   infallSeen,
+  isLaunch,
+  lifetimeOf,
   massAt,
   NO_ZOOM,
   placeHole,
@@ -32,7 +36,6 @@ import {
   toWall,
   unzoomed,
   viewBounds,
-  wellsAt,
   zoomFor,
   type Circle,
   type Dent,
@@ -69,6 +72,8 @@ export const SETTLE_MS = 300;
 const MAX_DENTS = 64;
 /** Radio de la esfera de una masa tocada, por unidad de masa y relativo al tamaño de una pantalla. */
 const SPHERE = 0.08;
+/** Radio de un planeta por unidad de tamaño: más grande que una masa del mismo tamaño, para que se lo siga con la vista. */
+const PLANET_SPHERE = 0.2;
 /** Si el toque no vuelve de la sala en este tiempo (s), lo rechazó: la esfera que se estaba mostrando se va. */
 const PRESS_TIMEOUT = 3;
 /**
@@ -76,6 +81,26 @@ const PRESS_TIMEOUT = 3;
  * dibujar el shader y las masas de las pantallas siempre tienen lugar.
  */
 const TAPS_PER_SCREEN = 6;
+/** Planetas que vuelan a la vez por pantalla (los más nuevos) y en total, que entran en el lote de esferas. */
+const PLANETS_PER_SCREEN = 4;
+const MAX_PLANETS = 48;
+/** Pasos de física que se simulan por cuadro como mucho: una pantalla que entra tarde se pone al día de a poco. */
+export const CATCH_UP = 6000;
+/** Y tiempo (ms) que se le dedica por cuadro: en un teléfono lento se pone al día en más cuadros, sin trabarse. */
+const FRAME_BUDGET_MS = 6;
+/** Si la reproducción vuelve atrás más que esto (s), los vuelos se rehacen; los saltitos del reloj no cuentan. */
+const REWIND = 1;
+/** Lo más que puede vivir una masa tocada. */
+const LONGEST_TAP = lifetimeOf(TAP_MASS.most);
+/** Hasta dónde (en pantallas típicas, sobre la malla) puede alejarse un planeta de las pantallas antes de escapar. */
+const ESCAPE_ROOM = 4;
+/** Lo que tarda en desaparecer un planeta tragado, con un destello, o uno que se apaga de viejo (s). */
+const SWALLOW_TIME = 0.6;
+export const FADE_TIME = 1;
+/** Hoyito que hace un planeta en la malla, por unidad de tamaño (solo se ve: no atrae a nadie). */
+const DIMPLE = { depth: 0.3, core: 0.18, reach: 0.6 };
+/** Puntos de la flecha que marca hacia dónde sale el planeta mientras se mantiene apretado. */
+const ARROW_DOTS = 10;
 /**
  * Onda que larga cada masa al aparecer: velocidad y largo (relativos al tamaño de una pantalla en la malla), alto
  * (relativo a la hondura), cuánto tarda en levantarse y cuánto dura.
@@ -315,7 +340,8 @@ const sphereFragment = /* glsl */ `
  * dibujo de la gravedad que deforma el espacio. Cada pantalla tiene a ratos una masa de su tamaño que se evapora, y en
  * la más grande hay un agujero negro que no se va nunca, con su disco de acreción y materia que cae en espiral. Las
  * líneas de la malla se corren sin parar, pero los pozos quedan quietos. Manteniendo apretada la pantalla se suma una
- * masa, más grande cuanto más se mantiene, que también se evapora. Todo es función del tiempo, la semilla y los toques.
+ * masa, más grande cuanto más se mantiene, que también se evapora; deslizando antes de mantener se lanza un planeta que
+ * rueda por la malla. Todo es función del tiempo, la semilla y los toques.
  */
 export function blackHoleLayer(content: SceneContent): Layer | null {
   if (!content.screens?.length) return null;
@@ -327,12 +353,64 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const unit = scale * stretchAt(camera, middle);
   const deepest = deepestOf(screens, scale, camera, hole);
   const owners = content.owners ?? [];
+  const autoAt = autoWells(screens, scale, seed, hole.screen, camera);
   let taps: SceneTap[] = [];
   let tapped: { device: number; well: Well }[] = [];
   let press: Press | null = null;
+  let launched: { key: string; planet: Planet; unit: number }[] = [];
+  const flights = new Map<string, Flight>();
+  let seenTaps = new Set<string>();
   let zoom = NO_ZOOM;
   let view: Vec2[] | null = null;
   let pressColor = new THREE.Color('#ffffff');
+
+  /**
+   * Pozos que se ven en `t`: el agujero, los de las pantallas y, de cada pantalla, sus toques más nuevos; si aun así no
+   * entran todos, quedan afuera los más viejos. Los planetas ruedan exactamente sobre esto.
+   */
+  const aliveAt = (t: number) => {
+    const perScreen = new Map<number, number>();
+    const fromTaps: typeof tapped = [];
+    // `tapped` va por orden de nacimiento: de atrás para adelante, alcanza con mirar hasta la masa más larga posible.
+    for (let i = tapped.length - 1; i >= 0 && tapped[i]!.well.born + LONGEST_TAP > t; i--) {
+      const entry = tapped[i]!;
+      if (!(t >= entry.well.born && t < entry.well.born + entry.well.life)) continue;
+      const count = perScreen.get(entry.device) ?? 0;
+      perScreen.set(entry.device, count + 1);
+      if (count < TAPS_PER_SCREEN) fromTaps.push(entry);
+    }
+    const alive = [hole.well, ...autoAt(t), ...fromTaps.map(({ well }) => well)]
+      .map((well) => ({ well, dent: dentOf(well, t) }))
+      .filter((entry): entry is { well: Well; dent: Dent } => entry.dent !== null)
+      .slice(0, MAX_DENTS);
+    return { fromTaps, alive };
+  };
+  const sheetCorners = all.map((p) => toSheet(camera, p, 0)).filter((p): p is Vec2 => p !== null);
+  const room = ESCAPE_ROOM * unit;
+  const sky: Sky = {
+    dentsAt: (t) => aliveAt(t).alive.map(({ dent }) => dent),
+    deepest,
+    bounds: {
+      left: Math.min(...sheetCorners.map((p) => p.x)) - room,
+      right: Math.max(...sheetCorners.map((p) => p.x)) + room,
+      near: Math.min(...sheetCorners.map((p) => p.y)) - room,
+      far: Math.max(...sheetCorners.map((p) => p.y)) + room,
+    },
+    pull: PULL * scale,
+  };
+  /** Planetas en vuelo en `t`: de cada pantalla los más nuevos, sin mirar la física, así es igual en todas. */
+  const flyingAt = (t: number) => {
+    const perScreen = new Map<number, number>();
+    return launched
+      .filter(({ planet }) => t >= planet.born && t < planet.born + PLANET_LIFE + FADE_TIME)
+      .reverse()
+      .filter(({ planet }) => {
+        const count = perScreen.get(planet.device) ?? 0;
+        perScreen.set(planet.device, count + 1);
+        return count < PLANETS_PER_SCREEN;
+      })
+      .slice(0, MAX_PLANETS);
+  };
   // El disco se dibuja en un cuadrado que tiene que alcanzar para la elipse que se ve, torcida por la perspectiva; se
   // mide hundido de más, porque las masas que pasan cerca lo hunden y lo agrandan.
   const sunk = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
@@ -412,8 +490,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const matter = new THREE.Points(infall, infallMaterial);
   matter.frustumCulled = false;
 
-  // Las esferas de las masas tocadas, y la que crece bajo el dedo mientras se mantiene apretado.
-  const SPHERES = MAX_DENTS + 1;
+  // Las esferas de las masas tocadas y de los planetas, y la que crece bajo el dedo (con su flecha) mientras se mantiene.
+  const SPHERES = MAX_DENTS + MAX_PLANETS + ARROW_DOTS + 1;
   const spheres = new THREE.BufferGeometry();
   const corners = new Float32Array(SPHERES * 8);
   const sphereAt = new Float32Array(SPHERES * 12);
@@ -511,7 +589,20 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           // No se puede comprobar que cayó en la pantalla de quien tocó: el punto viene sin el encuadre que tenía al tocar.
           .filter((tap) => owners.includes(tap.device))
           .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera) }))
-          .filter((entry): entry is { device: number; well: Well } => entry.well !== null);
+          .filter((entry): entry is { device: number; well: Well } => entry.well !== null)
+          .sort((a, b) => a.well.born - b.well.born);
+        // Un toque nuevo anterior a lo ya simulado cambia la malla de ese momento: los vuelos se rehacen desde el principio.
+        const keys = new Set(next.map((tap) => `${tap.device}:${tap.at}`));
+        const reached = Math.max(-Infinity, ...[...flights.entries()].map(([key, flight]) => (launched.find((entry) => entry.key === key)?.planet.born ?? 0) + flight.step * STEP));
+        if (next.some((tap) => !seenTaps.has(`${tap.device}:${tap.at}`) && tap.at <= reached)) flights.clear();
+        seenTaps = keys;
+        launched = next
+          .filter((tap) => owners.includes(tap.device))
+          .flatMap((tap) => {
+            const planet = launchOf(tap, scale, camera, sky);
+            return planet ? [{ key: `${tap.device}:${tap.at}`, planet, unit: scale * stretchAt(camera, tap.gesture!.from) }] : [];
+          });
+        for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
       },
       hint(device, time) {
         if (!owners.includes(device)) return null;
@@ -523,7 +614,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         if (last && soon - last.at < TAP_INTERVAL_MS / 1000) return { text: 'Soltando la masa…', color: colorFor(device), enabled: false };
         // La sala tampoco acepta más de MAX_TAPS_PER_DEVICE toques de una pantalla dentro de lo que guarda.
         if (own.length >= MAX_TAPS_PER_DEVICE) return { text: 'Esperá a que se evaporen algunas masas', color: colorFor(device), enabled: false };
-        return { text: 'Mantené apretado para sumar una masa', color: colorFor(device), enabled: true };
+        return { text: 'Mantené apretado para sumar una masa, o deslizá y mantené para lanzar un planeta', color: colorFor(device), enabled: true };
       },
       press(next) {
         press = next;
@@ -550,30 +641,44 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       uniforms.uTime.value = t;
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
 
-      // De cada pantalla cuentan sus toques más nuevos; si aun así no entran todos, quedan afuera los más viejos.
-      const perScreen = new Map<number, number>();
-      const fromTaps = tapped
-        .filter(({ well }) => t >= well.born && t < well.born + well.life)
-        .reverse()
-        .filter(({ device }) => {
-          const count = perScreen.get(device) ?? 0;
-          perScreen.set(device, count + 1);
-          return count < TAPS_PER_SCREEN;
-        });
-      const alive = [hole.well, ...wellsAt(screens, scale, seed, hole.screen, camera, t), ...fromTaps.map(({ well }) => well)]
-        .map((well) => ({ well, dent: dentOf(well, t) }))
-        .filter((entry): entry is { well: Well; dent: Dent } => entry.dent !== null)
-        .slice(0, MAX_DENTS);
+      const { fromTaps, alive } = aliveAt(t);
       alive.forEach(({ well, dent }, i) => {
         uniforms.uDents.value[i]!.set(dent.center.x, dent.center.y, dent.depth, dent.core);
         // El agujero ya estaba antes de empezar: no larga onda.
         const ripple = well.life === Infinity ? 0 : well.profile.depth * well.mass * well.unit * RIPPLE_HEIGHT;
         uniforms.uExtents.value[i]!.set(dent.reach, t - well.born, ripple, well.unit);
       });
-      uniforms.uCount.value = alive.length;
+
+      // Cada planeta sigue su vuelo hasta ahora; uno que todavía no se puso al día no se muestra.
+      let budget = CATCH_UP;
+      const started = performance.now();
+      const planets = flyingAt(t).flatMap(({ key, planet, unit: planetUnit }) => {
+        let flight = flights.get(key);
+        if (!flight || planet.born + flight.step * STEP > t + REWIND) flights.set(key, (flight = startFlight(planet, sky)));
+        const before = flight.step;
+        fly(planet, sky, flight, t, budget);
+        budget = performance.now() - started > FRAME_BUDGET_MS ? 0 : budget - (flight.step - before);
+        const behind = !flight.end && planet.born + (flight.step + 2) * STEP <= t && flight.step * STEP < PLANET_LIFE;
+        if (behind) return [];
+        const since = flight.end ? t - (planet.born + flight.end.step * STEP) : 0;
+        const vanish = flight.end?.kind === 'escaped' ? 0 : flight.end?.kind === 'swallowed' ? SWALLOW_TIME : FADE_TIME;
+        if (flight.end && since >= vanish) return [];
+        const left = flight.end ? 1 - since / vanish : 1;
+        return [{ planet, at: flight.end?.at ?? flight.at, unit: planetUnit, left, swallowed: flight.end?.kind === 'swallowed' }];
+      });
+      // Los hoyitos de los planetas solo se ven: van después de los pozos que los atraen, si queda lugar.
+      const dimples = planets.slice(0, MAX_DENTS - alive.length).map(({ planet, at, unit: planetUnit, left }) => {
+        const size = planet.size * planetUnit * left;
+        return { center: at, depth: DIMPLE.depth * size, core: DIMPLE.core * size, reach: DIMPLE.reach * size };
+      });
+      dimples.forEach((dent, k) => {
+        uniforms.uDents.value[alive.length + k]!.set(dent.center.x, dent.center.y, dent.depth, dent.core);
+        uniforms.uExtents.value[alive.length + k]!.set(dent.reach, RIPPLE_LIFE, 0, 1);
+      });
+      uniforms.uCount.value = alive.length + dimples.length;
 
       // El disco va dentro del embudo, que también se mueve cuando pasan cerca otras masas.
-      const dents = alive.map(({ dent }) => dent);
+      const dents = [...alive.map(({ dent }) => dent), ...dimples];
       const bottom = settledDepth(depthAt(dents, hole.well.center), deepest) * DISC_LEVEL;
       const frame = discFrame(camera, hole.well.center, bottom, hole.horizon);
       const { across, away, seen } = frame;
@@ -603,11 +708,18 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           const mass = t - well.born < GROW ? well.mass : massAt(well, t);
           // Se queda donde estaba el dedo mientras la malla se hunde debajo, y después baja con lo que la hundan otras.
           const sunk = Math.max(depthAt(dents, well.center), well.profile.depth * well.mass * well.unit);
-          return { device, radius: SPHERE * mass * scale, seen: toWall(camera, well.center, settledDepth(sunk, deepest)) };
+          return { device, radius: SPHERE * mass * scale, ring: 0, seen: toWall(camera, well.center, settledDepth(sunk, deepest)) };
         })
+        .concat(
+          planets.map(({ planet, at, left, swallowed }) => {
+            const radius = PLANET_SPHERE * planet.size * scale;
+            // Al tragárselo se achica y larga un anillo que se abre.
+            return { device: planet.device, radius: radius * left, ring: swallowed ? radius * (1 + 2.5 * (1 - left)) : 0, seen: toWall(camera, at, slopeAt(dents, at, deepest).depth) };
+          }),
+        )
         // Las de más lejos primero, así las de adelante las tapan.
         .sort((a, b) => a.seen.y - b.seen.y)
-        .forEach(({ device, radius, seen }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, colorOfDevice(device), 0));
+        .forEach(({ device, radius, ring, seen }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, colorOfDevice(device), ring));
       if (press && press.hold !== undefined) {
         const { from, hold } = press;
         const landed = taps.some((tap) => tap.gesture && tap.gesture.from.x === from.x && tap.gesture.from.y === from.y && tap.gesture.hold === hold && t >= tap.at);
@@ -615,9 +727,20 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       }
       if (press) {
         const held = press.hold ?? Math.max(0, time - press.since);
-        const radius = SPHERE * tapMass(held) * scale;
-        const most = SPHERE * TAP_MASS.most * scale;
-        drawSphere({ x: press.from.x, y: press.from.y - radius * 0.8 }, radius, pressColor, press.hold === undefined && held < HOLD_FULL ? most : 0);
+        const growing = press.hold === undefined && held < HOLD_FULL;
+        const { from, to } = press;
+        if (isLaunch({ from, to, hold: held }, scale)) {
+          // Un planeta: la esfera crece donde se apoyó el dedo y una flecha de puntos marca hacia dónde va a salir.
+          const radius = PLANET_SPHERE * planetSize(held) * scale;
+          for (let k = 1; k <= ARROW_DOTS; k++) {
+            const u = k / ARROW_DOTS;
+            drawSphere({ x: from.x + (to.x - from.x) * u, y: from.y + (to.y - from.y) * u }, PLANET_SPHERE * scale * (k === ARROW_DOTS ? 0.2 : 0.1), pressColor, 0);
+          }
+          drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, pressColor, growing ? PLANET_SPHERE * PLANET_SIZE.most * scale : 0);
+        } else {
+          const radius = SPHERE * tapMass(held) * scale;
+          drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, pressColor, growing ? SPHERE * TAP_MASS.most * scale : 0);
+        }
       }
       sphereAt.fill(0, drawn * 12);
       paints.fill(0, drawn * 16);

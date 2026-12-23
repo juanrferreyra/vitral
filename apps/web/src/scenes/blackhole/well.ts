@@ -1,5 +1,5 @@
 import { boundingRect, polygonArea, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
-import type { SceneTap } from '@vitral/shared/protocol';
+import type { SceneTap, TapGesture } from '@vitral/shared/protocol';
 import { seededRandom } from '../random';
 
 /**
@@ -291,12 +291,21 @@ export function tapMass(hold: number): number {
   return TAP_MASS.least + (TAP_MASS.most - TAP_MASS.least) * Math.min(Math.max(hold, 0) / HOLD_FULL, 1);
 }
 
+/** Cuánto hay que deslizar el dedo (relativo a la escala) para lanzar un planeta en vez de dejar una masa quieta. */
+export const DRAG_MIN = 0.12;
+
+/** Si el gesto lanza un planeta: se deslizó desde donde se apoyó el dedo. */
+export function isLaunch(gesture: TapGesture, scale: number): boolean {
+  const [dx, dy] = [gesture.to.x - gesture.from.x, gesture.to.y - gesture.from.y];
+  return dx * dx + dy * dy >= DRAG_MIN * DRAG_MIN * scale * scale;
+}
+
 /**
  * Pozo que deja un toque mantenido: el fondo cae donde se apoyó el dedo y empieza a hundirse cuando el toque hace
- * efecto. Null si el toque no trae gesto o cayó del otro lado del horizonte.
+ * efecto. Null si el toque no trae gesto, lanza un planeta o cayó del otro lado del horizonte.
  */
 export function tapWell(tap: SceneTap, scale: number, camera: Camera): Well | null {
-  if (!tap.gesture || !toSheet(camera, tap.gesture.from, 0)) return null;
+  if (!tap.gesture || isLaunch(tap.gesture, scale) || !toSheet(camera, tap.gesture.from, 0)) return null;
   const mass = tapMass(tap.gesture.hold);
   const unit = scale * stretchAt(camera, tap.gesture.from);
   const center = toSheet(camera, tap.gesture.from, STAR.depth * mass * unit);
@@ -386,13 +395,22 @@ export const GAP = 4;
  * y del tiempo.
  */
 export function wellsAt(screens: Vec2[][], scale: number, seed: number, hole: number, camera: Camera, time: number): Well[] {
-  const wells: Well[] = [];
-  screens.forEach((quad, screen) => {
-    if (screen === hole) return;
+  return autoWells(screens, scale, seed, hole, camera)(time);
+}
+
+/** Cuántos pozos de cada pantalla se guardan ya calculados: la física de los planetas los pide a cada paso. */
+const AUTO_CACHE = 8;
+
+/** Lo mismo que `wellsAt`, pero recuerda los pozos ya calculados: cada uno se arma una vez por aparición. */
+export function autoWells(screens: Vec2[][], scale: number, seed: number, hole: number, camera: Camera): (time: number) => Well[] {
+  const plans = screens.flatMap((quad, screen) => {
+    if (screen === hole) return [];
     const mass = sizeOf(quad, scale);
     const period = lifetimeOf(mass) + GAP;
     const phase = seededRandom(seed ^ Math.imul(screen + 1, 0x9e3779b1))() * period;
-    const slot = Math.floor((time + phase) / period);
+    return [{ quad, screen, mass, period, phase, cache: new Map<number, Well>() }];
+  });
+  const wellOf = ({ quad, screen, mass, period, phase }: (typeof plans)[number], slot: number): Well => {
     const random = seededRandom(seed ^ Math.imul(screen + 1, 0x9e3779b1) ^ Math.imul(slot, 0x85ebca6b));
     const [u, v] = [0.25 + 0.5 * random(), 0.25 + 0.5 * random()];
     const [a, b, c, d] = quad as [Vec2, Vec2, Vec2, Vec2];
@@ -401,16 +419,25 @@ export function wellsAt(screens: Vec2[][], scale: number, seed: number, hole: nu
     const slotMass = mass * (0.75 + 0.25 * random());
     const throat = { x: top.x + (bottom.x - top.x) * v, y: top.y + (bottom.y - top.y) * v };
     const unit = scale * stretchAt(camera, throat);
-    wells.push({
+    return {
       center: toSheet(camera, throat, STAR.depth * slotMass * unit)!,
       mass: slotMass,
       unit,
       born: slot * period - phase,
       life: lifetimeOf(slotMass),
       profile: STAR,
+    };
+  };
+  return (time) =>
+    plans.map((plan) => {
+      const slot = Math.floor((time + plan.phase) / plan.period);
+      let well = plan.cache.get(slot);
+      if (!well) {
+        plan.cache.set(slot, (well = wellOf(plan, slot)));
+        if (plan.cache.size > AUTO_CACHE) plan.cache.delete(plan.cache.keys().next().value!);
+      }
+      return well;
     });
-  });
-  return wells;
 }
 
 /** Materia que cae: da vueltas cada vez más rápido mientras se acerca al horizonte, y ahí se apaga. */
