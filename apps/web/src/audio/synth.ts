@@ -189,6 +189,12 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
       v.hiss(start, 0.04, 'highpass', [[0, 4000]], 1, v.envelope(start, 0.12, 0.002, 0.035));
     }
   },
+  /** Mordisco de la serpiente: un "ñam" corto, dos golpecitos que bajan. */
+  chomp(v, when) {
+    v.tone('triangle', when, 0.09, [[0, 520], [0.09, 300]], v.envelope(when, 0.5, 0.004, 0.08));
+    v.tone('triangle', when + 0.11, 0.12, [[0, 420], [0.12, 220]], v.envelope(when + 0.11, 0.45, 0.004, 0.11));
+    v.hiss(when, 0.05, 'bandpass', [[0, 1800]], 2, v.envelope(when, 0.2, 0.002, 0.045));
+  },
   /** Chasquido del rayo: un crujido eléctrico agudo y cortito. */
   zap(v, when) {
     for (let k = 0; k < 5; k++) {

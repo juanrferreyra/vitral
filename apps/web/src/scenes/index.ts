@@ -4,6 +4,7 @@ import { blackHoleLayer } from './blackhole';
 import { fireworksLayer } from './fireworks';
 import { lightningLayer } from './lightning';
 import { namesLayer } from './names';
+import { snakeLayer } from './snake';
 import { grandPrixLayer } from './grandprix';
 import { hopperLayer } from './hopper';
 import { riverLayer } from './river';
@@ -18,6 +19,7 @@ const FACTORIES: Record<string, (content: SceneContent) => Layer | null> = {
   blackhole: blackHoleLayer,
   lightning: lightningLayer,
   names: namesLayer,
+  snake: snakeLayer,
 };
 
 export function sceneLayer(content: SceneContent): Layer | null {

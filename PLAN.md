@@ -455,6 +455,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Agujero negro: la malla del espacio-tiempo se corre sin parar y se estira y retuerce al pasar cerca del agujero, que queda quieto en la pantalla más central, con disco de acreción, anillo de luz y materia que cae en espiral. ✅
 - Rayo: tormenta con nubes y lluvia, rayos que saltan entre pantallas vecinas e iluminan las nubes, con chasquido y trueno; tocar tu pantalla lanza un rayo de tu color hacia una vecina. ✅
 - Ola de nombres: un cartel de LEDs que corre por todas las pantallas en el orden del camino, con los nombres de la sala cada uno en el color de su pantalla, ondulando como una bandera. ✅
+- Serpiente: va de fruta en fruta por las pantallas, crece con cada una y se sumerge en los huecos; tocar tu pantalla le pone una fruta ahí. ✅
 - Fuegos artificiales: cohetes que salen del pie de las pantallas (sobre una ciudad recortada) y explotan cubriendo varias, en peonía, anillo, sauce, dos colores o destellos, con silbido y estruendo; cada 45 s, un gran final. Tocar tu pantalla lanza un cohete de tu color desde ahí. ✅
 
 ### Fase 3 — Pulido "wow"
