@@ -2,6 +2,7 @@ import type { Content } from '@vitral/shared/protocol';
 import type { Layer } from '../render/warpedRenderer';
 import { blackHoleLayer } from './blackhole';
 import { fireworksLayer } from './fireworks';
+import { lightningLayer } from './lightning';
 import { grandPrixLayer } from './grandprix';
 import { hopperLayer } from './hopper';
 import { riverLayer } from './river';
@@ -14,6 +15,7 @@ const FACTORIES: Record<string, (content: SceneContent) => Layer | null> = {
   grandprix: grandPrixLayer,
   fireworks: fireworksLayer,
   blackhole: blackHoleLayer,
+  lightning: lightningLayer,
 };
 
 export function sceneLayer(content: SceneContent): Layer | null {

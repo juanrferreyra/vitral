@@ -189,6 +189,19 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
       v.hiss(start, 0.04, 'highpass', [[0, 4000]], 1, v.envelope(start, 0.12, 0.002, 0.035));
     }
   },
+  /** Chasquido del rayo: un crujido eléctrico agudo y cortito. */
+  zap(v, when) {
+    for (let k = 0; k < 5; k++) {
+      const start = when + k * 0.025;
+      v.hiss(start, 0.05, 'highpass', [[0, 2500 + 1500 * k]], 1, v.envelope(start, 0.35 - k * 0.05, 0.001, 0.045));
+    }
+  },
+  /** Trueno: un estallido y un retumbar grave que se apaga despacio. */
+  thunder(v, when) {
+    v.hiss(when, 0.3, 'lowpass', [[0, 2400], [0.3, 600]], 0.8, v.envelope(when, 0.7, 0.003, 0.28));
+    v.hiss(when + 0.05, 2.6, 'lowpass', [[0, 420], [2.6, 90]], 1.2, v.envelope(when + 0.05, 0.9, 0.12, 2.4));
+    v.tone('sine', when, 2.2, [[0, 55], [2.2, 32]], v.envelope(when, 0.5, 0.08, 2.0));
+  },
   light(v, when) {
     v.tone('sine', when, 0.25, [[0, 660]], v.envelope(when, 0.3, 0.005, 0.22));
   },
