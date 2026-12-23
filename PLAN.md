@@ -452,6 +452,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 - Saltarín interactivo: cada pantalla tiene una estrella en el aire; tocarla la deja lista y el personaje salta a agarrarla cuando pasa (así no importa la demora del toque); cada pantalla cuenta las suyas. ✅
 - Saltarín: contador de monedas en la esquina de cada pantalla, igual en todas, con un saltito en la pantalla donde se agarra cada moneda. ✅
 - Saltarín: plataformas móviles.
+- Fuegos artificiales: cohetes que salen del pie de las pantallas (sobre una ciudad recortada) y explotan cubriendo varias, en peonía, anillo, sauce, dos colores o destellos, con silbido y estruendo; cada 45 s, un gran final. Tocar tu pantalla lanza un cohete de tu color desde ahí. ✅
 
 ### Fase 3 — Pulido "wow"
 - PWA (pantalla completa en iPhone), animaciones de UI, sonidos.

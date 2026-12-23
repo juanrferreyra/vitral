@@ -175,6 +175,20 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
     v.tone('square', when, 0.16, [[0, 520], [0.14, 130]], v.envelope(when, 0.12, 0.004, 0.15));
     v.tone('sine', when, 0.2, [[0, 160], [0.18, 60]], v.envelope(when, 0.5, 0.004, 0.18));
   },
+  /** Cohete que sale: un silbido que sube mientras se aleja. */
+  launch(v, when) {
+    v.tone('sine', when, 1.2, [[0, 700], [1.1, 2400]], v.envelope(when, 0.07, 0.05, 1.15));
+    v.hiss(when, 1.1, 'bandpass', [[0, 1500], [1, 5000]], 3, v.envelope(when, 0.12, 0.03, 1.05));
+  },
+  /** Explosión de un fuego artificial: un estruendo grave que retumba y un chisporroteo que se apaga. */
+  boom(v, when) {
+    v.tone('sine', when, 1.2, [[0, 85], [1, 30]], v.envelope(when, 1, 0.005, 1.15));
+    v.hiss(when, 1.4, 'lowpass', [[0, 3000], [1.2, 250]], 0.7, v.envelope(when, 0.8, 0.005, 1.35));
+    for (let k = 0; k < 8; k++) {
+      const start = when + 0.25 + k * 0.11;
+      v.hiss(start, 0.04, 'highpass', [[0, 4000]], 1, v.envelope(start, 0.12, 0.002, 0.035));
+    }
+  },
   light(v, when) {
     v.tone('sine', when, 0.25, [[0, 660]], v.envelope(when, 0.3, 0.005, 0.22));
   },

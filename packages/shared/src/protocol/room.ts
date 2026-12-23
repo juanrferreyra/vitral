@@ -20,11 +20,13 @@ export const TAP_INTERVAL_MS = 1000;
  * Escenas que usan los toques y cuánto se guarda cada toque (s): más que lo que el toque puede cambiar de lo que se ve.
  * Antes de eso nunca se borra: en el Gran Premio cambiaría una carrera que ya se está viendo (la vuelta más larga
  * dura menos de 300 s); en el Saltarín, una estrella que sigue a la vista (el toque la alcanza hasta 25 s antes y la
- * vuelta dura menos de 60 s aun con 40 pantallas chicas y lejanas). En las demás escenas no se guardan.
+ * vuelta dura menos de 60 s aun con 40 pantallas chicas y lejanas); en los fuegos, lo que dura un cohete con sus
+ * chispas. En las demás escenas no se guardan.
  */
 export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['grandprix', 300],
   ['hopper', 120],
+  ['fireworks', 10],
 ]);
 /** Topes dentro de la ventana: lo que pasa de acá se rechaza, nunca desaloja un toque anterior. */
 export const MAX_TAPS_PER_DEVICE = 60;
