@@ -88,6 +88,49 @@ describe('tormenta', () => {
     expect(storm.boltsAt(20.5, [{ device: 99, at: 20.4 }]).some((bolt) => bolt.device !== null)).toBe(false);
   });
 
+  it('el rayo de un toque sale del punto tocado y sigue igual en todo lo demás', () => {
+    const storm = buildStorm({ screens: row, seed: 4, owners: [10, 11, 12, 13, 14] });
+    const touchedPoint = { x: 0.61, y: 0.4 };
+    const boltOf = (tap: SceneTap) => storm.boltsAt(20.5, [tap]).find((bolt) => bolt.device === 12)!;
+    const withoutPoint = boltOf({ device: 12, at: 20.4 });
+    const withPoint = boltOf({ device: 12, at: 20.4, gesture: { from: touchedPoint, to: touchedPoint, hold: 0 } });
+
+    expect(withPoint.from).toEqual(touchedPoint);
+    expect(withoutPoint.from).not.toEqual(touchedPoint);
+    expect({ ...withPoint, from: withoutPoint.from }).toEqual(withoutPoint);
+  });
+
+  it('el punto tocado vale aunque la pantalla haya girado, pero no si cae fuera de ella', () => {
+    const storm = buildStorm({ screens: row, seed: 4, owners: [10, 11, 12, 13, 14] });
+    const middle = { x: 0.7, y: 0.35 };
+    const turned = (p: Vec2, angle: number) => ({
+      x: middle.x + (p.x - middle.x) * Math.cos(angle) - (p.y - middle.y) * Math.sin(angle),
+      y: middle.y + (p.x - middle.x) * Math.sin(angle) + (p.y - middle.y) * Math.cos(angle),
+    });
+    const cornerOfTurnedScreen = turned({ x: 0.795, y: 0.405 }, 0.5);
+    const justPastTheEdge = { x: 0.595, y: 0.35 };
+    const justPastTheTurningCircle = { x: 0.58, y: 0.35 };
+    const pastTheTurningCircle = { x: 0.575, y: 0.35 };
+    const onNeighborScreen = { x: 0.95, y: 0.35 };
+    const boltOf = (from?: Vec2) => storm.boltsAt(20.5, [{ device: 12, at: 20.4, ...(from && { gesture: { from, to: from, hold: 0 } }) }]).find((bolt) => bolt.device === 12)!;
+
+    expect(boltOf(cornerOfTurnedScreen).from).toEqual(cornerOfTurnedScreen);
+    expect(boltOf(justPastTheEdge).from).toEqual(justPastTheEdge);
+    expect(boltOf(justPastTheTurningCircle).from).toEqual(justPastTheTurningCircle);
+    expect(boltOf(pastTheTurningCircle)).toEqual(boltOf());
+    expect(boltOf(onNeighborScreen)).toEqual(boltOf());
+  });
+
+  it('con una sola pantalla el rayo de un toque sale del punto tocado y la cruza', () => {
+    const alone = [screenAt(0, 0)];
+    const storm = buildStorm({ screens: alone, seed: 1, owners: [0] });
+    const touchedPoint = { x: 0.05, y: 0.1 };
+    const bolt = storm.boltsAt(4.1, [{ device: 0, at: 4, gesture: { from: touchedPoint, to: touchedPoint, hold: 0 } }]).find((each) => each.device === 0)!;
+
+    expect(bolt.from).toEqual(touchedPoint);
+    expect(insideQuad(alone[0]!, bolt.to)).toBe(true);
+  });
+
   it('en cada tramo cada pantalla lanza un rayo como mucho, entre todas no más que el tope, y la sala espera un segundo entre toques', () => {
     const many = Array.from({ length: 12 }, (_, i) => screenAt((i % 6) * 0.3, Math.floor(i / 6) * 0.3));
     const storm = buildStorm({ screens: many, seed: 2, owners: many.map((_, i) => i) });

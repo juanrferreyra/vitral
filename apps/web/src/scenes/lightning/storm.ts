@@ -14,6 +14,8 @@ export const TAPS_PER_SLOT = 8;
 export const MAX_BOLTS = Math.ceil(BOLT_LIFE / SLOT + 1) + TAPS_PER_SLOT * Math.ceil(BOLT_LIFE / TAP_SLOT + 1);
 /** Vecinas de cada pantalla: las siguientes en el camino y las más cercanas. */
 const NEAREST = 2;
+/** Cuánto más allá del círculo que rodea su pantalla puede caer el punto tocado. */
+const TAP_MARGIN = 0.05;
 /** Cuántas veces se parte cada tramo del rayo a la mitad (2^n segmentos) y cuántas ramas salen. */
 const DEPTH = 6;
 const BRANCHES = 3;
@@ -75,11 +77,17 @@ function pointIn(quad: Vec2[], random: () => number): Vec2 {
 
 /**
  * Tormenta: rayos que saltan entre pantallas vecinas, del programa que sale de la semilla (todas las pantallas arman
- * el mismo) y de los toques de los dueños de las pantallas, que salen de la suya hacia una vecina.
+ * el mismo) y de los toques de los dueños de las pantallas, que salen del punto tocado hacia una vecina.
  */
 export function buildStorm({ screens, seed, owners }: StormOptions) {
   const pairs = neighborPairs(screens);
   const single = screens.length === 1;
+  // La pantalla pudo girar después de calibrar: gire como gire, sigue dentro del círculo que la rodea.
+  const reach = screens.map((quad) => {
+    const middle = centerOf(quad);
+    return { middle, radius: Math.max(...quad.map((p) => distance(p, middle))) * (1 + TAP_MARGIN) };
+  });
+  const onScreen = (screen: number, p: Vec2) => distance(p, reach[screen]!.middle) <= reach[screen]!.radius;
 
   const boltBetween = (a: number, b: number, start: number, random: () => number, device: number | null): Bolt => ({
     start,
@@ -120,7 +128,10 @@ export function buildStorm({ screens, seed, owners }: StormOptions) {
     const random = seededRandom(mix(seed ^ 0x3c6ef372, Math.round(tap.at * 1000) * 64 + tap.device));
     const options = pairs.filter((pair) => pair.includes(screen)).map(([a, b]) => (a === screen ? b : a));
     const target = options.length ? options[Math.floor(random() * options.length)]! : screen;
-    return boltBetween(screen, target, tap.at, random, tap.device);
+    const bolt = boltBetween(screen, target, tap.at, random, tap.device);
+    // El punto al azar se sortea igual, así el resto del rayo no depende de dónde se tocó.
+    const touched = tap.gesture?.from;
+    return touched && onScreen(screen, touched) ? { ...bolt, from: { x: touched.x, y: touched.y } } : bolt;
   };
 
   const storm = {

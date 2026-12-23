@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { project, rotateScreen, toMat3, type Mat3, type RotatedRect } from '@vitral/shared/geometry';
-  import { contentKey, MAX_HOLD, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
+  import { project, rotateScreen, toMat3, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+  import { CANVAS_LIMIT, contentKey, MAX_HOLD, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
   import { SoundDirector } from '../audio/cues';
   import { playCues, unlockAudio } from '../audio/synth';
   import { videoSrc } from '../content/catalog';
@@ -88,13 +88,16 @@
   let pressing: { pointer: number; press: Press } | null = null;
   /** Cuándo se mandó el último toque mantenido (ms del reloj local): la sala rechaza dos seguidos. */
   let lastSent = -Infinity;
+  /** Una perspectiva extrema puede mandar el punto al infinito, y la sala rechazaría el toque entero. */
+  const onCanvas = (p: Vec2) => Math.abs(p.x) <= CANVAS_LIMIT && Math.abs(p.y) <= CANVAS_LIMIT;
   const canvasPoint = (event: PointerEvent) => project(screenToCanvas!, { x: event.clientX / width, y: event.clientY / height });
 
   function pressStart(event: PointerEvent) {
     const interaction = layer?.interaction;
     if (!interaction?.press) {
       if (!canTap()) return;
-      client.send({ type: 'tap' });
+      const at = interaction?.aims && screenToCanvas ? canvasPoint(event) : null;
+      client.send(at && onCanvas(at) ? { type: 'tap', gesture: { from: at, to: at, hold: 0 } } : { type: 'tap' });
       flash();
       return;
     }
@@ -122,8 +125,8 @@
     if (pressing?.pointer !== event.pointerId) return;
     const { from, to, since } = pressing.press;
     pressing = null;
-    // Si mientras se mantenía se pausó o se dejó de ver la escena, el toque no hace nada.
-    if (!canTap()) return layer?.interaction?.press?.(null);
+    // Si mientras se mantenía se pausó o se dejó de ver la escena, o el punto quedó fuera del lienzo, el toque no hace nada.
+    if (!canTap() || !onCanvas(from) || !onCanvas(to)) return layer?.interaction?.press?.(null);
     const hold = Math.min(MAX_HOLD, Math.max(0, position() - since));
     layer?.interaction?.press?.({ from, to, since, hold });
     client.send({ type: 'tap', gesture: { from, to, hold } });

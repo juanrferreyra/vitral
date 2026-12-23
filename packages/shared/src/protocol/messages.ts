@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -57,7 +57,8 @@ export const framingSchema = z.object({
 export type Framing = z.infer<typeof framingSchema>;
 
 /** Punto del lienzo: las pantallas quedan cerca de [0, 1]; el tope evita desbordes a infinito en las escenas. */
-const canvasPoint = z.object({ x: finite.min(-100).max(100), y: finite.min(-100).max(100) });
+export const CANVAS_LIMIT = 100;
+const canvasPoint = z.object({ x: finite.min(-CANVAS_LIMIT).max(CANVAS_LIMIT), y: finite.min(-CANVAS_LIMIT).max(CANVAS_LIMIT) });
 
 /** Más que esto no cambia nada en ninguna escena: el tope evita guardar números absurdos. */
 export const MAX_HOLD = 30;

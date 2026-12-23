@@ -183,6 +183,7 @@ export function lightningLayer(content: SceneContent): Layer | null {
     animated: true,
     background: '#05060b',
     interaction: {
+      aims: true,
       setTaps(next) {
         taps = next;
       },

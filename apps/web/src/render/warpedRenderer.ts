@@ -40,6 +40,8 @@ export interface SceneInteraction {
    * pantalla lo muestra, con lo que se le pasa acá (null al cancelarse).
    */
   press?(press: Press | null): void;
+  /** Si la escena usa dónde se tocó: entonces los toques simples también llevan el punto. */
+  aims?: boolean;
 }
 
 /** Nombre con el que se sumó a la sala cada pantalla, por su número. */
