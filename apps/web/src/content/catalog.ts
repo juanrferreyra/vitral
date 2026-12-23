@@ -22,6 +22,7 @@ export const SCENES: ScenePreset[] = [
   { id: 'hopper', title: 'Saltarín' },
   { id: 'grandprix', title: 'Gran Premio' },
   { id: 'fireworks', title: 'Fuegos artificiales' },
+  { id: 'blackhole', title: 'Agujero negro' },
 ];
 
 export function videoSrc(id: string): string {
