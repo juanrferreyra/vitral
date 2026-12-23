@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rotatedCorners, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
-import { plainFraming, zoomFor } from '../scenes/blackhole/well';
+import { cameraFor, plainFraming, START_VIEW, zoomed, zoomFor } from '../scenes/blackhole/well';
 import { coverScreens, pinch, rotateAround, sceneContent, startFraming, zoomAround } from './framing';
 
 const square: RotatedRect = { x: 0, y: 0, width: 2, height: 1, rotation: 0 };
@@ -53,12 +53,56 @@ describe('encuadre de arranque', () => {
   ];
 
   it('una escena arranca vista tal cual y una imagen cubre todas las pantallas', () => {
-    const scene = sceneContent('blackhole', quads, 1);
+    const scene = sceneContent('river', quads, 1);
 
     expect(startFraming(scene, quads, 16 / 9)).toEqual(plainFraming(quads));
     expect(startFraming(scene, quads, 0.5)).toEqual(plainFraming(quads));
     expect(zoomFor(quads, startFraming(scene, quads, 16 / 9))).toEqual({ scale: 1, offset: { x: 0, y: 0 } });
     expect(startFraming({ kind: 'testImage' }, quads, 16 / 9)).toEqual(coverScreens(quads, 16 / 9));
+  });
+
+  it('el agujero negro arranca achicado, con el horizonte a la vista arriba de las pantallas', () => {
+    const plain = plainFraming(quads);
+    const zoom = zoomFor(quads, startFraming(sceneContent('blackhole', quads, 1), quads, 16 / 9));
+    const horizonSeen = zoomed(zoom, { x: 0, y: cameraFor(quads).horizon }).y;
+    const middleSeen = zoomed(zoom, { x: plain.x + plain.width / 2, y: plain.y + plain.height / 2 });
+
+    expect(zoom.scale).toBeLessThan(1);
+    expect(zoom.scale).toBeGreaterThanOrEqual(START_VIEW.smallest);
+    expect(horizonSeen).toBeCloseTo(plain.y + START_VIEW.horizon * plain.height, 12);
+    expect(middleSeen.x).toBeCloseTo(plain.x + plain.width / 2, 12);
+    expect(middleSeen.y).toBeGreaterThanOrEqual(plain.y + START_VIEW.center * plain.height);
+    expect(middleSeen.y).toBeLessThanOrEqual(plain.y + START_VIEW.lowest * plain.height);
+  });
+
+  it('en una sola pantalla el centro queda apenas por debajo del medio', () => {
+    const single = [quads[0]!];
+    const plain = plainFraming(single);
+    const zoom = zoomFor(single, startFraming(sceneContent('blackhole', single, 1), single, 16 / 9));
+    const middleSeen = zoomed(zoom, { x: plain.x + plain.width / 2, y: plain.y + plain.height / 2 });
+
+    expect(zoomed(zoom, { x: 0, y: cameraFor(single).horizon }).y).toBeCloseTo(plain.y + START_VIEW.horizon * plain.height, 12);
+    expect(middleSeen.y).toBeCloseTo(plain.y + START_VIEW.center * plain.height, 12);
+  });
+
+  it('en una fila de tres teléfonos acostados el horizonte sigue a la vista', () => {
+    const phonesInRow = [0, 0.33, 0.66].map((x) => [{ x, y: 0.4 }, { x: x + 0.32, y: 0.4 }, { x: x + 0.32, y: 0.58 }, { x, y: 0.58 }]);
+    const plain = plainFraming(phonesInRow);
+    const zoom = zoomFor(phonesInRow, startFraming(sceneContent('blackhole', phonesInRow, 1), phonesInRow, 16 / 9));
+    const horizonSeen = zoomed(zoom, { x: 0, y: cameraFor(phonesInRow).horizon }).y;
+
+    expect(horizonSeen).toBeGreaterThan(plain.y);
+    expect(horizonSeen).toBeLessThan(plain.y + 0.2 * plain.height);
+  });
+
+  it('en una fila muy ancha no achica el agujero hasta perderlo ni lo saca de las pantallas', () => {
+    const wideRow = [0, 0.25, 0.5, 0.75].map((x) => [{ x, y: 0.4 }, { x: x + 0.2, y: 0.4 }, { x: x + 0.2, y: 0.5 }, { x, y: 0.5 }]);
+    const plain = plainFraming(wideRow);
+    const zoom = zoomFor(wideRow, startFraming(sceneContent('blackhole', wideRow, 1), wideRow, 16 / 9));
+    const middleSeen = zoomed(zoom, { x: plain.x + plain.width / 2, y: plain.y + plain.height / 2 });
+
+    expect(zoom.scale).toBeCloseTo(START_VIEW.smallest, 12);
+    expect(middleSeen.y).toBeCloseTo(plain.y + START_VIEW.lowest * plain.height, 12);
   });
 });
 

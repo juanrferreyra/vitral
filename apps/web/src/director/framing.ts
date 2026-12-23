@@ -8,6 +8,7 @@ import {
   type Vec2,
 } from '@vitral/shared/geometry';
 import { screenHomography, type Content, type RoomState } from '@vitral/shared/protocol';
+import { findScene } from '../content/catalog';
 import { plainFraming } from '../scenes/blackhole/well';
 
 const MIN_SIZE = 0.01;
@@ -71,9 +72,10 @@ export function coverScreens(quads: Vec2[][], aspect: number): RotatedRect {
   return { ...coverRect(boundingRect(quads.flat()), aspect), rotation: 0 };
 }
 
-/** Encuadre con que arranca un contenido: las escenas se ven tal cual, las imágenes cubren todas las pantallas. */
+/** Encuadre con que arranca un contenido: las escenas se ven tal cual o como pidan, las imágenes cubren todas las pantallas. */
 export function startFraming(content: Content, quads: Vec2[][], aspect: number): RotatedRect {
-  return content.kind === 'scene' ? plainFraming(quads) : coverScreens(quads, aspect);
+  if (content.kind !== 'scene') return coverScreens(quads, aspect);
+  return findScene(content.id)?.startFraming?.(quads) ?? plainFraming(quads);
 }
 
 /** Las escenas reciben el camino ya calculado: así todas las pantallas recorren exactamente el mismo. */

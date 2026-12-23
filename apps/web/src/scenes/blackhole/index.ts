@@ -53,6 +53,9 @@ const FLOW = [0.11, 0.07] as const;
  * juntos se ven curvas.
  */
 const MESH_SEGMENTS = 160;
+/** Por debajo de este encuadre la malla se afina, hasta `FINEST_SEGMENTS`; hasta ahí alcanza con la de siempre. */
+const FINE_BELOW = 0.3;
+const FINEST_SEGMENTS = 320;
 const MAX_VERTICES = 150_000;
 /**
  * La malla se arma para un círculo algo más grande que el de la pantalla y solo se rearma cuando lo que se ve ya no
@@ -667,16 +670,20 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     const inside = built && Math.hypot(seen.center.x - built.center.x, seen.center.y - built.center.y) + seen.radius <= built.radius;
     if (inside && (dragging || seen.radius * VIEW_ROOM * VIEW_ROOM > built!.radius)) return;
     built = { center: seen.center, radius: seen.radius * (dragging ? DRAG_ROOM : VIEW_ROOM) };
-    buildSheet(built);
+    buildSheet(built, dragging);
   }
   let settle: ReturnType<typeof setTimeout> | undefined;
 
-  function buildSheet(circle: Circle): void {
+  function buildSheet(circle: Circle, dragging: boolean): void {
     const bounds = viewBounds(camera, circle, deepest);
     let next = new THREE.BufferGeometry();
     if (bounds) {
       const [width, height] = [bounds.right - bounds.left, bounds.near - bounds.far];
-      const step = Math.max((2 * circle.radius) / MESH_SEGMENTS, Math.sqrt((width * height) / MAX_VERTICES));
+      // Con el encuadre muy achicado los pozos se ven chicos y hacen falta más vértices para que no salgan a los
+      // saltos. Mientras se arrastra no: ahí la malla se rearma seguido y tiene que ser liviana.
+      const finer = dragging ? 1 : Math.min(Math.max(FINE_BELOW / zoom.scale, 1), FINEST_SEGMENTS / MESH_SEGMENTS);
+      const segments = MESH_SEGMENTS * finer;
+      const step = Math.max((2 * circle.radius) / segments, Math.sqrt((width * height) / MAX_VERTICES));
       next = new THREE.PlaneGeometry(width, height, Math.max(1, Math.ceil(width / step)), Math.max(1, Math.ceil(height / step)));
       next.translate((bounds.left + bounds.right) / 2, (bounds.far + bounds.near) / 2, 0);
       // Los vértices quedan parejos en el lienzo, pero lo que se guarda es el punto de la malla que se ve ahí.

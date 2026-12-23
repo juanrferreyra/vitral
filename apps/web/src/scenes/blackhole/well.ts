@@ -157,6 +157,27 @@ export function plainFraming(screens: Vec2[][]): RotatedRect {
   return { ...boundingRect(screens.flat()), rotation: 0 };
 }
 
+/**
+ * Al arrancar: dónde quedan, de arriba abajo de lo que ocupan las pantallas, el horizonte y el centro; hasta dónde se
+ * puede bajar el centro y lo más chico que se deja el agujero cuando el armado es tan ancho que no entra todo.
+ */
+export const START_VIEW = { horizon: 0.1, center: 0.55, lowest: 0.85, smallest: 0.25 };
+
+/**
+ * Encuadre con que arranca el agujero negro: achicado lo justo para que se vea el horizonte arriba, con el centro de
+ * las pantallas un poco por debajo del medio. Sin achicar, el horizonte queda siempre fuera de las pantallas.
+ * En un armado muy ancho y bajo el horizonte queda lejísimos: ahí se achica hasta `smallest` y se baja el centro; si
+ * ni así entra (más de unas seis veces más ancho que alto), el horizonte queda afuera antes que perder el agujero.
+ */
+export function horizonFraming(screens: Vec2[][]): RotatedRect {
+  const plain = plainFraming(screens);
+  const above = (plain.y + plain.height / 2 - cameraFor(screens).horizon) / plain.height;
+  const scale = Math.max((START_VIEW.center - START_VIEW.horizon) / above, START_VIEW.smallest);
+  const center = Math.min(Math.max(START_VIEW.horizon + scale * above, START_VIEW.center), START_VIEW.lowest);
+  const [width, height] = [plain.width * scale, plain.height * scale];
+  return { x: plain.x + (plain.width - width) / 2, y: plain.y + center * plain.height - height / 2, width, height, rotation: 0 };
+}
+
 /** El encuadre del director lleva el rectángulo de `plainFraming` a `framing`, sin girarlo. */
 export function zoomFor(screens: Vec2[][], framing: RotatedRect): Zoom {
   const plain = plainFraming(screens);
@@ -222,9 +243,13 @@ export function axesAt(camera: Camera, p: Vec2, depth: number): [Vec2, Vec2] {
   ];
 }
 
+/** Cuánto más de costado que la malla se ve el disco: recostado hacia quien mira, deja ver que gira alrededor. */
+export const DISC_LEAN = 0.7;
+
 /**
- * Cómo se ve el disco del agujero, acostado sobre la malla en `center` hundido `depth`: dónde cae su centro y los dos
- * ejes, a lo ancho y hacia el fondo, escalados para que a lo ancho midan un radio de horizonte (`horizon`) en el lienzo.
+ * Cómo se ve el disco del agujero, con la perspectiva de la malla lisa en `center` y hundido `depth`: dónde cae su
+ * centro y los dos ejes, a lo ancho y hacia el fondo, escalados para que a lo ancho midan un radio de horizonte
+ * (`horizon`) en el lienzo.
  */
 export interface DiscFrame {
   seen: Vec2;
@@ -233,12 +258,14 @@ export interface DiscFrame {
 }
 
 export function discFrame(camera: Camera, center: Vec2, depth: number, horizon: number): DiscFrame {
-  const [across, away] = axesAt(camera, center, depth);
+  // Los ejes son los de la malla lisa: con los del fondo del embudo, que se mira más desde arriba, el disco salía
+  // cada vez más redondo cuanto más se hundía, y dejaba de parecer acostado sobre la malla.
+  const [across, away] = axesAt(camera, center, 0);
   const fit = horizon / Math.hypot(across.x, across.y);
   return {
     seen: toWall(camera, center, depth),
     across: { x: across.x * fit, y: across.y * fit },
-    away: { x: away.x * fit, y: away.y * fit },
+    away: { x: away.x * fit * DISC_LEAN, y: away.y * fit * DISC_LEAN },
   };
 }
 

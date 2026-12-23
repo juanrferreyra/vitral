@@ -9,6 +9,7 @@ import {
   depthAt,
   depthOf,
   DISC_EDGE,
+  DISC_LEAN,
   DISC_LEVEL,
   discFrame,
   FALL_TIME,
@@ -409,6 +410,16 @@ describe('disco del agujero', () => {
     expect(length(frame.away)).toBeLessThan(hole.horizon);
     expect(frame.away.y).toBeLessThan(0);
     expect(distance(frame.seen, hole.throat)).toBeLessThan(1e-9);
+  });
+
+  it('se ve igual de acostado por más que se hunda: más de costado que la malla lisa que lo rodea', () => {
+    const [meshAcross, meshAway] = axesAt(camera, hole.well.center, 0);
+    const meshFlatness = length(meshAway) / length(meshAcross);
+    const deeper = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
+
+    expect(length(frame.away) / length(frame.across)).toBeCloseTo(DISC_LEAN * meshFlatness, 9);
+    expect(length(deeper.away)).toBeCloseTo(length(frame.away), 12);
+    expect(deeper.seen.y).toBeGreaterThan(frame.seen.y);
   });
 
   it('la materia que pasa por detrás de la esfera queda tapada, y la de adelante o la de los costados no', () => {

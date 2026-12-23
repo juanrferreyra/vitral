@@ -1,3 +1,6 @@
+import type { RotatedRect, Vec2 } from '@vitral/shared/geometry';
+import { horizonFraming } from '../scenes/blackhole/well';
+
 export interface VideoPreset {
   id: string;
   title: string;
@@ -10,6 +13,8 @@ export interface ScenePreset {
   title: string;
   /** Si el director puede correrla y agrandarla con el encuadre (sin girarla). */
   framable?: boolean;
+  /** Encuadre con que arranca, si no es el de las pantallas tal cual. */
+  startFraming?: (screens: Vec2[][]) => RotatedRect;
 }
 
 /** Videos generados por nosotros (sin derechos de terceros), servidos desde public/videos. */
@@ -24,7 +29,7 @@ export const SCENES: ScenePreset[] = [
   { id: 'hopper', title: 'Saltarín' },
   { id: 'grandprix', title: 'Gran Premio' },
   { id: 'fireworks', title: 'Fuegos artificiales' },
-  { id: 'blackhole', title: 'Agujero negro', framable: true },
+  { id: 'blackhole', title: 'Agujero negro', framable: true, startFraming: horizonFraming },
   { id: 'lightning', title: 'Rayo' },
   { id: 'names', title: 'Ola de nombres' },
   { id: 'snake', title: 'Serpiente' },
