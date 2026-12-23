@@ -1,58 +1,341 @@
-import type { Vec2 } from '@vitral/shared/geometry';
+import { polygonArea, type Vec2 } from '@vitral/shared/geometry';
+import { seededRandom } from '../random';
 
-/** Tamaños del agujero relativos a la escala de las pantallas. */
+/**
+ * Forma de un pozo por unidad de masa, relativa al tamaño de una pantalla típica vista sobre la malla: cuánto se hunde
+ * en el centro, el ancho del fondo y hasta dónde llega. Todo crece con la masa, así un pozo grande alcanza a las
+ * pantallas vecinas.
+ */
+export interface Profile {
+  depth: number;
+  core: number;
+  reach: number;
+}
+
+export const STAR: Profile = { depth: 0.7, core: 0.35, reach: 1.3 };
+/** El agujero negro es más hondo, de garganta angosta, y tira de lejos. */
+export const HOLE: Profile = { depth: 1.1, core: 0.45, reach: 3 };
+
+/** Radio del horizonte relativo a la escala, y hasta dónde llega el disco de acreción, en radios de horizonte. */
 export const HORIZON = 0.1;
-/** Cuánto tira de la malla: a esta distancia (en radios) la malla ya corrida es del orden del radio. */
-export const PULL = 0.35;
-/** Cuánto retuerce la malla cerca del horizonte (radianes en el horizonte). */
-export const SWIRL = 1.2;
-/** Hasta dónde llega el disco de acreción, en radios de horizonte. */
 export const DISC_EDGE = 4.2;
+/**
+ * A qué fracción de la hondura del embudo se dibuja el disco. El fondo de verdad queda tapado por el borde de adelante,
+ * como en un tazón mirado de costado; un poco más arriba, el disco se ve dentro de la boca del embudo.
+ */
+export const DISC_LEVEL = 0.55;
 
-export interface Hole {
+/**
+ * Una masa quieta sobre la malla (en coordenadas de la malla): aparece en `born` y se evapora en `life` segundos
+ * (Infinity: nunca). `unit` es el tamaño en la malla de una pantalla típica donde está, así de lejos un pozo de la misma
+ * masa se ve igual de grande en su pantalla que uno de cerca en la suya.
+ */
+export interface Well {
   center: Vec2;
+  mass: number;
+  unit: number;
+  born: number;
+  life: number;
+  profile: Profile;
+}
+
+/** Cuánto tarda una masa en aparecer. */
+export const GROW = 1.5;
+/**
+ * Como en la radiación de Hawking, la vida crece con el cubo de la masa: lo chico dura segundos y lo grande, minutos.
+ * Los topes evitan masas que se apaguen antes de terminar de aparecer o que se queden para siempre.
+ */
+export const LIFE = 20;
+export const MIN_LIFE = 4;
+export const MAX_LIFE = 300;
+
+export function lifetimeOf(mass: number): number {
+  return Math.min(MAX_LIFE, Math.max(MIN_LIFE, LIFE * mass * mass * mass));
+}
+
+/**
+ * Masa que le queda a un pozo en el segundo `time`. Solo usa sumas y productos: la física de los planetas, que tiene
+ * que dar lo mismo bit a bit en todos los navegadores, la va a usar. Como la de un agujero que se evapora, la masa se
+ * mantiene casi toda la vida y se va de golpe al final.
+ */
+export function massAt(well: Well, time: number): number {
+  const age = time - well.born;
+  if (!(age >= 0) || age >= well.life) return 0;
+  const grown = age < GROW ? age / GROW : 1;
+  const spent = age / well.life;
+  return well.mass * grown * grown * (3 - 2 * grown) * (1 - spent * spent * spent);
+}
+
+/** Forma de un pozo en un instante, en unidades de la malla. */
+export interface Dent {
+  center: Vec2;
+  depth: number;
+  core: number;
+  reach: number;
+}
+
+export function dentOf(well: Well, time: number): Dent | null {
+  const mass = massAt(well, time);
+  if (!(mass > 0)) return null;
+  const size = mass * well.unit;
+  return { center: well.center, depth: well.profile.depth * size, core: well.profile.core * size, reach: well.profile.reach * size };
+}
+
+/**
+ * Cuánto se hunde la malla en `p` por un pozo: un potencial de Plummer (suave en el fondo, como 1/r afuera) que se
+ * apaga del todo, con pendiente cero, al llegar a su alcance. El shader hace la misma cuenta.
+ */
+export function depthOf(dent: Dent, p: Vec2): number {
+  const dx = p.x - dent.center.x;
+  const dy = p.y - dent.center.y;
+  const r2 = dx * dx + dy * dy;
+  const reach2 = dent.reach * dent.reach;
+  if (r2 >= reach2) return 0;
+  const fade = 1 - r2 / reach2;
+  return (dent.depth * dent.core * fade * fade) / Math.sqrt(r2 + dent.core * dent.core);
+}
+
+export function depthAt(dents: Dent[], p: Vec2): number {
+  return dents.reduce((sum, dent) => sum + depthOf(dent, p), 0);
+}
+
+/**
+ * Cámara que mira la malla como un piso que se aleja hasta un horizonte, arriba del armado. La malla es un plano
+ * inclinado que corta el plano de las pantallas en la parte de abajo del armado y se va hacia atrás; lo hundido baja
+ * por su normal. Todo se proyecta, desde el ojo que está frente a las pantallas, sobre el plano de las pantallas.
+ * En la malla, x va hacia la derecha e y hacia el fondo.
+ */
+export interface Camera {
+  eye: Vec2;
+  /** Distancia del ojo al plano de las pantallas. */
+  distance: number;
+  /** Coseno y seno de la inclinación de la malla respecto de las pantallas (90°: un piso visto de frente). */
+  cos: number;
+  sin: number;
+  /** Altura del lienzo donde la malla corta las pantallas, y la del horizonte. */
+  base: number;
   horizon: number;
-  pull: number;
+}
+
+/**
+ * Coseno y seno de la inclinación de la malla (62°), escritos a mano y redondeados al double más cercano: Math.cos y
+ * Math.sin pueden dar distinto en el último decimal según el navegador, y de esta cámara salen los centros de los
+ * pozos, que la física de los planetas necesita idénticos en todas las pantallas.
+ */
+const TILT_COS = 0.4694715627858908;
+const TILT_SIN = 0.8829475928589269;
+/** Distancia del ojo y cuánto queda el horizonte por encima del armado, en tamaños del armado. */
+const DISTANCE = 1.1;
+const HORIZON_GAP = 0.45;
+
+export function cameraFor(screens: Vec2[][]): Camera {
+  const all = screens.flat();
+  const [x0, x1] = [Math.min(...all.map((p) => p.x)), Math.max(...all.map((p) => p.x))];
+  const [y0, y1] = [Math.min(...all.map((p) => p.y)), Math.max(...all.map((p) => p.y))];
+  const span = Math.max(x1 - x0, y1 - y0);
+  const [cos, sin] = [TILT_COS, TILT_SIN];
+  const distance = DISTANCE * span;
+  const horizon = y0 - HORIZON_GAP * span;
+  // El horizonte es donde se ve el fondo infinito de la malla: a distance·cos/sin por encima del ojo.
+  return { eye: { x: (x0 + x1) / 2, y: horizon + (distance * cos) / sin }, distance, cos, sin, base: y1, horizon };
+}
+
+/** Dónde se ve en el lienzo el punto `p` de la malla hundido `depth`. El shader hace la misma cuenta. */
+export function toWall(camera: Camera, p: Vec2, depth: number): Vec2 {
+  const { eye, distance, cos, sin, base } = camera;
+  const y = base - p.y * cos + depth * sin;
+  const z = -p.y * sin - depth * cos;
+  const k = distance / (distance - z);
+  return { x: eye.x + (p.x - eye.x) * k, y: eye.y + (y - eye.y) * k };
+}
+
+/** Punto de la malla que, hundido `depth`, se ve en `seen` del lienzo, o null si ahí se ve el cielo. */
+export function toSheet(camera: Camera, seen: Vec2, depth: number): Vec2 | null {
+  const { eye, distance, cos, sin, base } = camera;
+  // El rayo del ojo a `seen` corta el plano de la malla bajado `depth` por su normal (0, sin, -cos).
+  const toward = (seen.y - eye.y) * sin + distance * cos;
+  if (!(toward > 0)) return null;
+  const along = (base * sin + depth - (eye.y * sin - distance * cos)) / toward;
+  const [x, y, z] = [eye.x + along * (seen.x - eye.x), eye.y + along * (seen.y - eye.y), distance - along * distance];
+  return { x, y: -(y - base) * cos - z * sin };
+}
+
+/**
+ * Cuánto mide en la malla un largo de lienzo alrededor de `seen`: cerca de la base, poco más de uno, y cada vez más
+ * hacia el horizonte, donde lo lejano se ve chiquito.
+ */
+export function stretchAt(camera: Camera, seen: Vec2): number {
+  const step = 1e-4;
+  const here = toSheet(camera, seen, 0)!;
+  const right = toSheet(camera, { x: seen.x + step, y: seen.y }, 0)!;
+  const down = toSheet(camera, { x: seen.x, y: seen.y + step }, 0)!;
+  const area = Math.abs((right.x - here.x) * (down.y - here.y) - (right.y - here.y) * (down.x - here.x));
+  return Math.sqrt(area) / step;
+}
+
+/** Cómo se ven en el lienzo, alrededor de `p` hundido `depth`, un paso de la malla en x y uno en y. */
+export function axesAt(camera: Camera, p: Vec2, depth: number): [Vec2, Vec2] {
+  const step = 1e-4;
+  const here = toWall(camera, p, depth);
+  const right = toWall(camera, { x: p.x + step, y: p.y }, depth);
+  const far = toWall(camera, { x: p.x, y: p.y + step }, depth);
+  return [
+    { x: (right.x - here.x) / step, y: (right.y - here.y) / step },
+    { x: (far.x - here.x) / step, y: (far.y - here.y) / step },
+  ];
+}
+
+/**
+ * Cómo se ve el disco del agujero, acostado sobre la malla en `center` hundido `depth`: dónde cae su centro y los dos
+ * ejes, a lo ancho y hacia el fondo, escalados para que a lo ancho midan un radio de horizonte (`horizon`) en el lienzo.
+ */
+export interface DiscFrame {
+  seen: Vec2;
+  across: Vec2;
+  away: Vec2;
+}
+
+export function discFrame(camera: Camera, center: Vec2, depth: number, horizon: number): DiscFrame {
+  const [across, away] = axesAt(camera, center, depth);
+  const fit = horizon / Math.hypot(across.x, across.y);
+  return {
+    seen: toWall(camera, center, depth),
+    across: { x: across.x * fit, y: across.y * fit },
+    away: { x: away.x * fit, y: away.y * fit },
+  };
+}
+
+/**
+ * Dónde se ve en el lienzo un pedazo de materia que cae, y si queda tapado: la mitad del fondo del disco pasa por
+ * detrás de la esfera del horizonte, que se ve redonda, de radio `horizon`.
+ */
+export function infallSeen(frame: DiscFrame, piece: Infall, horizon: number): { at: Vec2; hidden: boolean } {
+  const along = Math.cos(piece.angle) * piece.radius;
+  const aside = Math.sin(piece.angle) * piece.radius;
+  const offset = { x: frame.across.x * along + frame.away.x * aside, y: frame.across.y * along + frame.away.y * aside };
+  return { at: { x: frame.seen.x + offset.x, y: frame.seen.y + offset.y }, hidden: aside > 0 && Math.hypot(offset.x, offset.y) < horizon };
+}
+
+/** Tamaño típico de una pantalla del armado, relativo a la escala. */
+const sizeOf = (quad: Vec2[], scale: number) => Math.sqrt(Math.abs(polygonArea(quad))) / scale;
+
+/**
+ * Lo más hondo que puede llegar a hundirse la malla en algún lugar: el agujero más la masa más grande que pueda caerle
+ * encima, con su onda.
+ */
+export function deepestOf(screens: Vec2[][], scale: number, camera: Camera, hole: Hole): number {
+  const unit = scale * Math.max(...screens.flat().map((p) => stretchAt(camera, p)));
+  const largest = Math.max(...screens.map((quad) => sizeOf(quad, scale)));
+  return 1.2 * (HOLE.depth * hole.well.unit + STAR.depth * largest * unit);
+}
+
+/** Rectángulo del lienzo: `near` es el lado de abajo (el de la base) y `far` el de arriba (el del horizonte). */
+export interface Rect {
+  left: number;
+  right: number;
+  near: number;
+  far: number;
+}
+
+/** Círculo que encierra lo que ve una pantalla: no cambia cuando la pantalla gira sobre sí misma. */
+export interface Circle {
+  center: Vec2;
+  radius: number;
+}
+
+export function enclosingCircle(view: Vec2[]): Circle {
+  const center = centerOf(view);
+  return { center, radius: Math.max(...view.map((p) => Math.hypot(p.x - center.x, p.y - center.y))) };
+}
+
+/**
+ * Parte del lienzo donde armar la malla para lo que cae dentro de `circle`: todo lo que pueda llegar a verse ahí,
+ * aunque esté hundido hasta `deepest`. Lo hundido baja, así que hace falta malla más arriba. Null si el círculo queda
+ * entero del otro lado del horizonte, donde no hay malla.
+ */
+export function viewBounds(camera: Camera, circle: Circle, deepest: number): Rect | null {
+  const { center, radius } = circle;
+  // Una pantalla pegada al horizonte no necesita malla del otro lado: ahí no hay nada que ver.
+  const top = Math.max(center.y - radius, camera.horizon + 0.02 * (camera.base - camera.horizon));
+  if (!(center.y + radius > top)) return null;
+  const around = [-1, 1].flatMap((sx) => [top, center.y + radius].map((y) => ({ x: center.x + sx * radius, y })));
+  // Lo que se ve en cada esquina, en la malla, va de su punto sin hundir al hundido del todo: el rayo corta la malla
+  // cada vez más lejos a medida que se hunde, así que alcanzan los dos extremos.
+  const seen = around.flatMap((corner) => [toSheet(camera, corner, 0)!, toSheet(camera, corner, deepest)!]).map((p) => toWall(camera, p, 0));
+  return {
+    left: Math.min(...seen.map((p) => p.x)),
+    right: Math.max(...seen.map((p) => p.x)),
+    near: Math.max(...seen.map((p) => p.y)),
+    far: Math.min(...seen.map((p) => p.y)),
+  };
 }
 
 const centerOf = (quad: Vec2[]): Vec2 => ({ x: quad.reduce((s, p) => s + p.x, 0) / quad.length, y: quad.reduce((s, p) => s + p.y, 0) / quad.length });
 
+export interface Hole {
+  /** Índice de la pantalla donde está. */
+  screen: number;
+  /** Dónde se ve el disco: el medio de su pantalla. */
+  throat: Vec2;
+  /** Radio del horizonte en el lienzo. */
+  horizon: number;
+  well: Well;
+}
+
+/** Cuánto de medio lado de la pantalla ocupa el disco de acreción, como mucho. */
+const DISC_ROOM = 0.5;
+
 /**
- * El agujero queda quieto en el medio de la pantalla más cercana al centro del armado: siempre se ve entero en una
- * pantalla, y la malla se deforma alrededor, también en las vecinas.
+ * El agujero negro no se va nunca, y la malla se hunde a su alrededor, también en las vecinas. Visto desde la cámara,
+ * el embudo baja: el centro se pone más al fondo para que el disco, dentro del embudo, caiga justo en el medio de la
+ * pantalla más grande. En una pantalla angosta el disco se achica para entrar entero.
  */
-export function placeHole(screens: Vec2[][], scale: number): Hole {
-  const centers = screens.map(centerOf);
-  const xs = centers.map((c) => c.x);
-  const ys = centers.map((c) => c.y);
-  const middle = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
-  const chosen = centers.reduce((best, c, i) => (Math.hypot(c.x - middle.x, c.y - middle.y) < Math.hypot(centers[best]!.x - middle.x, centers[best]!.y - middle.y) ? i : best), 0);
+export function placeHole(screens: Vec2[][], scale: number, camera: Camera): Hole {
+  const areas = screens.map((quad) => Math.abs(polygonArea(quad)));
+  const chosen = areas.reduce((best, area, i) => (area > areas[best]! ? i : best), 0);
   const quad = screens[chosen]!;
   const halfSide = Math.min(Math.max(...quad.map((p) => p.x)) - Math.min(...quad.map((p) => p.x)), Math.max(...quad.map((p) => p.y)) - Math.min(...quad.map((p) => p.y))) / 2;
-  // En una pantalla angosta el agujero se achica para que el disco entre entero.
-  const horizon = Math.min(HORIZON * scale, (0.95 * halfSide) / DISC_EDGE);
-  return { center: centers[chosen]!, horizon, pull: (PULL / HORIZON) * horizon };
+  const horizon = Math.min(HORIZON * scale, (DISC_ROOM * halfSide) / DISC_EDGE);
+  const throat = centerOf(quad);
+  const unit = scale * stretchAt(camera, throat);
+  const center = toSheet(camera, throat, HOLE.depth * unit * DISC_LEVEL)!;
+  return { screen: chosen, throat, horizon, well: { center, mass: 1, unit, born: -GROW, life: Infinity, profile: HOLE } };
 }
+
+/** Pausa entre que una masa de una pantalla se evapora y aparece la siguiente. */
+export const GAP = 4;
 
 /**
- * Distancia en la malla que se ve a `distance` del centro, como en una lente gravitatoria: siempre crece (la malla
- * nunca se pliega), lejos casi no cambia y cerca del horizonte se estira sin límite, así las líneas se aprietan. Por
- * dentro del anillo de radio `pull` se ve, dada vuelta, la malla del otro lado del agujero.
+ * Masas que aparecen solas: cada pantalla (salvo la del agujero) tiene una a la vez, de masa acorde a su tamaño, con el
+ * fondo de su pozo en un lugar al azar de la pantalla. Cuando se evapora, al rato aparece otra. Todo sale de la semilla
+ * y del tiempo.
  */
-export function stretchOf(hole: Hole, distance: number): number {
-  return distance - (hole.pull * hole.pull) / distance;
-}
-
-/** Punto de la malla (el espacio sin deformar) que se ve en `p`, estirado y girado. El shader hace la misma cuenta. */
-export function gridPointAt(hole: Hole, p: Vec2): Vec2 {
-  const dx = p.x - hole.center.x;
-  const dy = p.y - hole.center.y;
-  const distance = Math.max(Math.hypot(dx, dy), 1e-6);
-  const stretched = stretchOf(hole, distance);
-  const twist = (SWIRL * hole.horizon) / Math.max(distance, hole.horizon);
-  const [c, s] = [Math.cos(twist), Math.sin(twist)];
-  const [ux, uy] = [dx / distance, dy / distance];
-  return { x: (ux * c - uy * s) * stretched, y: (ux * s + uy * c) * stretched };
+export function wellsAt(screens: Vec2[][], scale: number, seed: number, hole: number, camera: Camera, time: number): Well[] {
+  const wells: Well[] = [];
+  screens.forEach((quad, screen) => {
+    if (screen === hole) return;
+    const mass = sizeOf(quad, scale);
+    const period = lifetimeOf(mass) + GAP;
+    const phase = seededRandom(seed ^ Math.imul(screen + 1, 0x9e3779b1))() * period;
+    const slot = Math.floor((time + phase) / period);
+    const random = seededRandom(seed ^ Math.imul(screen + 1, 0x9e3779b1) ^ Math.imul(slot, 0x85ebca6b));
+    const [u, v] = [0.25 + 0.5 * random(), 0.25 + 0.5 * random()];
+    const [a, b, c, d] = quad as [Vec2, Vec2, Vec2, Vec2];
+    const top = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+    const bottom = { x: d.x + (c.x - d.x) * u, y: d.y + (c.y - d.y) * u };
+    const slotMass = mass * (0.75 + 0.25 * random());
+    const throat = { x: top.x + (bottom.x - top.x) * v, y: top.y + (bottom.y - top.y) * v };
+    const unit = scale * stretchAt(camera, throat);
+    wells.push({
+      center: toSheet(camera, throat, STAR.depth * slotMass * unit)!,
+      mass: slotMass,
+      unit,
+      born: slot * period - phase,
+      life: lifetimeOf(slotMass),
+      profile: STAR,
+    });
+  });
+  return wells;
 }
 
 /** Materia que cae: da vueltas cada vez más rápido mientras se acerca al horizonte, y ahí se apaga. */

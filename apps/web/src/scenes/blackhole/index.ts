@@ -1,35 +1,107 @@
 import * as THREE from 'three';
-import type { Content } from '@vitral/shared/protocol';
+import { MAX_DEVICES_PER_ROOM, type Content } from '@vitral/shared/protocol';
 import type { Layer } from '../../render/warpedRenderer';
-import { DISC_EDGE, infallAt, placeHole, STREAMS, SWIRL } from './well';
+import { cameraFor, deepestOf, dentOf, depthAt, DISC_EDGE, DISC_LEVEL, discFrame, HOLE, infallAt, infallSeen, placeHole, enclosingCircle, STREAMS, stretchAt, toSheet, viewBounds, wellsAt, type Circle, type Dent, type Well } from './well';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
 
 /** Lado de cada cuadro de la malla (relativo a la escala) y hacia dónde se corre (cuadros por segundo). */
 const CELL = 0.16;
 const FLOW = [0.11, 0.07] as const;
+/**
+ * Cuadros de la malla a lo ancho de lo que ve la pantalla, y tope de vértices. Cada pantalla arma la malla solo sobre
+ * lo que puede ver, así que quedan a pocos píxeles: entre vértice y vértice la placa traza rectas, y con vértices tan
+ * juntos se ven curvas.
+ */
+const MESH_SEGMENTS = 160;
+const MAX_VERTICES = 150_000;
+/**
+ * La malla se arma para un círculo algo más grande que el de la pantalla y solo se rearma cuando lo que se ve ya no
+ * entra en él: así no se rearma a cada rato mientras el teléfono gira o se corre un poco.
+ */
+const VIEW_ROOM = 1.2;
+/** Cuántos pozos puede dibujar el shader a la vez: uno por pantalla, contando el agujero. */
+const MAX_DENTS = MAX_DEVICES_PER_ROOM;
+/**
+ * Onda que larga cada masa al aparecer: velocidad y largo (relativos al tamaño de una pantalla en la malla), alto
+ * (relativo a la hondura), cuánto tarda en levantarse y cuánto dura.
+ */
+const RIPPLE_SPEED = 0.9;
+const RIPPLE_LENGTH = 0.35;
+const RIPPLE_HEIGHT = 0.12;
+const RIPPLE_RISE = 0.4;
+const RIPPLE_LIFE = 4;
 /** Estela de cada pedazo de materia que cae. */
 const TRAIL = 6;
 /** Cada cuánto se renueva el dibujo del disco (ver el shader). */
 const SPIN = 8;
+/** Brillo de las líneas de la malla que quedan tapadas. */
+const HIDDEN_GLOW = 0.3;
+/** Fondo, detrás de la malla. */
+const SKY = '#020308';
 
 const sheetVertex = /* glsl */ `
-  varying vec2 vPos;
+  // Por pozo: centro, hondura y ancho del fondo; y alcance, edad, alto de la onda y tamaño de una pantalla en la malla.
+  uniform vec4 uDents[${MAX_DENTS}];
+  uniform vec4 uExtents[${MAX_DENTS}];
+  uniform int uCount;
+  uniform vec2 uEye;
+  uniform float uDistance;
+  uniform float uCos;
+  uniform float uSin;
+  uniform float uBase;
+  varying vec2 vRest;
+  varying float vDepth;
+  varying vec2 vSlope;
+
   void main() {
-    vPos = position.xy;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec2 p = position.xy;
+    float depth = 0.0;
+    vec2 slope = vec2(0.0);
+    for (int i = 0; i < ${MAX_DENTS}; i++) {
+      if (i >= uCount) break;
+      vec4 dent = uDents[i];
+      vec4 extent = uExtents[i];
+      vec2 d = p - dent.xy;
+      float r2 = dot(d, d);
+      float reach2 = extent.x * extent.x;
+      if (r2 >= reach2) continue;
+      // La misma cuenta que depthOf, y su derivada para sombrear las laderas.
+      float fade = 1.0 - r2 / reach2;
+      float root = sqrt(r2 + dent.w * dent.w);
+      depth += dent.z * dent.w * fade * fade / root;
+      float dr2 = dent.z * dent.w * (-2.0 * fade / (reach2 * root) - fade * fade / (2.0 * root * root * root));
+      slope += 2.0 * dr2 * d;
+      // La onda que larga al aparecer: un anillo que se levanta, se aleja y se apaga sin pasar del alcance del pozo.
+      float age = extent.y;
+      if (age < ${RIPPLE_LIFE.toFixed(1)}) {
+        float front = (sqrt(r2) - ${RIPPLE_SPEED.toFixed(2)} * extent.w * age) / (${RIPPLE_LENGTH.toFixed(2)} * extent.w);
+        float life = min(age / ${RIPPLE_RISE.toFixed(2)}, 1.0) * (1.0 - age / ${RIPPLE_LIFE.toFixed(1)});
+        depth += extent.z * sin(front * 6.2832) * exp(-front * front) * life * fade * fade;
+      }
+    }
+    vRest = p;
+    vDepth = depth;
+    vSlope = slope;
+    // La misma cuenta que toWall.
+    vec3 q = vec3(p.x, uBase - p.y * uCos + depth * uSin, -p.y * uSin - depth * uCos);
+    float k = uDistance / (uDistance - q.z);
+    vec2 wall = uEye + (q.xy - uEye) * k;
+    vec4 clip = projectionMatrix * modelViewMatrix * vec4(wall, 0.0, 1.0);
+    // La proyección de la pantalla no tiene profundidad: se usa la distancia al ojo, así lo de adelante tapa lo de atrás.
+    clip.z = clamp(-q.z / (uDistance - q.z), -0.99, 0.99) * clip.w;
+    gl_Position = clip;
   }
 `;
 
 const sheetFragment = /* glsl */ `
-  uniform vec2 uCenter;
-  uniform float uHorizon;
-  uniform float uPull;
-  uniform float uSwirl;
   uniform float uCell;
   uniform vec2 uFlow;
   uniform float uTime;
-  varying vec2 vPos;
+  uniform float uDeep;
+  varying vec2 vRest;
+  varying float vDepth;
+  varying vec2 vSlope;
 
   float gridLine(vec2 g) {
     vec2 f = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-5));
@@ -37,42 +109,70 @@ const sheetFragment = /* glsl */ `
   }
 
   void main() {
-    vec2 d = vPos - uCenter;
-    float r = max(length(d), 1e-6);
-    float h = uHorizon;
-    // La misma cuenta que gridPointAt: el espacio se estira y se retuerce al acercarse.
-    float stretched = r - uPull * uPull / r;
-    float twist = uSwirl * h / max(r, h);
-    vec2 u = d / r;
-    vec2 p = vec2(u.x * cos(twist) - u.y * sin(twist), u.x * sin(twist) + u.y * cos(twist)) * stretched;
-    vec2 g = p / uCell + uFlow * uTime;
-
-    // Las líneas se apagan donde se aprietan tanto que ya no se distinguen, y brillan más hacia el pozo.
+    vec2 g = vRest / uCell + uFlow * uTime;
+    // Las líneas se apagan donde se aprietan tanto que ya no se distinguen.
     float crowd = clamp(1.0 - length(fwidth(g)) * 1.5, 0.0, 1.0);
-    float well = exp(-r / (6.0 * h));
-    float rr = r / h;
-    float disc = smoothstep(1.5, 1.9, rr) * (1.0 - smoothstep(3.0, ${DISC_EDGE.toFixed(2)}, rr));
-    vec3 lines = mix(vec3(0.16, 0.42, 0.95), vec3(0.75, 0.45, 1.0), well) * gridLine(g) * crowd * (0.45 + 1.2 * well) * (1.0 - 0.6 * disc);
-    // Fondo que se oscurece hacia el centro, como un embudo.
-    vec3 color = vec3(0.012, 0.02, 0.05) * (1.0 - 0.8 * well) + lines;
+    float deep = clamp(vDepth / uDeep, 0.0, 1.0);
+    // Luz desde la cámara: las laderas que la miran brillan y las de enfrente quedan en sombra.
+    vec3 normal = normalize(vec3(vSlope, 1.0));
+    float light = clamp(dot(normal, normalize(vec3(0.0, -0.7, 0.7))) * 1.4, 0.0, 1.0);
+    vec3 lines = mix(vec3(0.16, 0.42, 0.95), vec3(0.75, 0.45, 1.0), deep) * gridLine(g) * crowd * (0.35 + 0.9 * light + 0.6 * deep);
+    vec3 color = vec3(0.012, 0.02, 0.05) * (1.0 - 0.8 * deep) + vec3(0.03, 0.05, 0.12) * light * (1.0 - deep) + lines;
+    #ifdef HIDDEN
+      // Lo que queda detrás de otra parte de la malla, como si fuera apenas transparente: solo líneas tenues.
+      gl_FragColor = vec4(lines * ${HIDDEN_GLOW.toFixed(2)}, 1.0);
+    #else
+      gl_FragColor = vec4(color, 1.0);
+    #endif
+  }
+`;
 
-    // Disco de acreción: bandas que giran más rápido cuanto más cerca (Kepler), con un lado más brillante (Doppler).
+const holeVertex = /* glsl */ `
+  uniform vec2 uSeen;
+  uniform float uHorizon;
+  uniform vec4 uFlatten;
+  varying vec2 vLocal;
+  varying vec2 vRound;
+  void main() {
+    // vLocal: sobre el plano del disco, en radios de horizonte; vRound: tal como se ve, para la esfera.
+    vec2 offset = position.xy;
+    vLocal = mat2(uFlatten.xy, uFlatten.zw) * offset;
+    vRound = offset / uHorizon;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(uSeen + offset, 0.0, 1.0);
+  }
+`;
+
+const holeFragment = /* glsl */ `
+  uniform float uTime;
+  varying vec2 vLocal;
+  varying vec2 vRound;
+
+  void main() {
+    // El disco está acostado sobre la malla y se ve achatado; el horizonte es una esfera y se ve redondo.
+    vec2 d = vLocal;
+    float rr = length(d);
+    float disc = smoothstep(1.5, 1.9, rr) * (1.0 - smoothstep(3.0, ${DISC_EDGE.toFixed(2)}, rr));
+    // Bandas que giran más rápido cuanto más cerca (Kepler), con un lado más brillante (Doppler).
     float angle = atan(d.y, d.x);
     // Cada radio gira a su ritmo, como en un disco de verdad. Para que las bandas no se enrosquen sin fin, se mezclan
     // dos copias que arrancan de cero cada SPIN segundos, desfasadas a la mitad: siempre se ve la más fresca.
-    float omega = 2.2 * pow(rr, -1.5);
+    float omega = 2.2 * pow(max(rr, 1.0), -1.5);
     float phase = fract(uTime / ${SPIN.toFixed(1)});
     float early = sin(7.0 * (angle - omega * phase * ${SPIN.toFixed(1)}) + 3.0 * sin(rr * 5.0));
     float late = sin(7.0 * (angle - omega * fract(phase + 0.5) * ${SPIN.toFixed(1)}) + 3.0 * sin(rr * 5.0) + 2.0);
     float bands = 0.6 + 0.4 * mix(early, late, abs(2.0 * phase - 1.0));
-    // El lado que viene hacia nosotros brilla más, y eso no gira.
     float doppler = 0.65 + 0.35 * sin(angle + 1.2);
-    color += vec3(1.0, 0.55, 0.18) * disc * bands * doppler * 1.3;
+    float glow = disc * bands * doppler * 1.3;
 
-    // Anillo de fotones justo afuera del horizonte, y el horizonte negro.
-    color += vec3(1.0, 0.85, 0.6) * exp(-pow((rr - 1.2) / 0.05, 2.0)) * 1.3;
-    color *= smoothstep(1.0, 1.08, rr);
-    gl_FragColor = vec4(color, 1.0);
+    float r = length(vRound);
+    float sphere = 1.0 - smoothstep(0.96, 1.04, r);
+    // La mitad del fondo del disco queda tapada por la esfera; la de adelante pasa por delante.
+    float hidden = vLocal.y > 0.0 ? sphere : 0.0;
+    float ring = exp(-pow((r - 1.12) / 0.05, 2.0)) * 1.3;
+    vec3 color = vec3(1.0, 0.55, 0.18) * glow * (1.0 - hidden) + vec3(1.0, 0.85, 0.6) * ring * (1.0 - sphere);
+    float alpha = clamp(max(sphere, max(glow, ring)), 0.0, 1.0);
+    // Colores premultiplicados: la esfera tapa la malla y el brillo se le suma.
+    gl_FragColor = vec4(color, alpha);
   }
 `;
 
@@ -101,31 +201,79 @@ const pointFragment = /* glsl */ `
 `;
 
 /**
- * Agujero negro: la malla del espacio-tiempo se corre sin parar y se estira y retuerce al pasar cerca del agujero, que
- * queda quieto en una pantalla, con su disco de acreción y materia que cae en espiral. Todo es función del tiempo.
+ * Agujero negro: la malla del espacio-tiempo, un piso que se pierde en el horizonte, se hunde donde hay masa, como en el
+ * dibujo de la gravedad que deforma el espacio. Cada pantalla tiene a ratos una masa de su tamaño que se evapora, y en
+ * la más grande hay un agujero negro que no se va nunca, con su disco de acreción y materia que cae en espiral. Las
+ * líneas de la malla se corren sin parar, pero los pozos quedan quietos. Todo es función del tiempo y de la semilla.
  */
 export function blackHoleLayer(content: SceneContent): Layer | null {
   if (!content.screens?.length) return null;
-  const hole = placeHole(content.screens, content.scale);
-  const all = content.screens.flat();
-  const margin = content.scale * 0.2;
-  const [x0, x1] = [Math.min(...all.map((p) => p.x)) - margin, Math.max(...all.map((p) => p.x)) + margin];
-  const [y0, y1] = [Math.min(...all.map((p) => p.y)) - margin, Math.max(...all.map((p) => p.y)) + margin];
+  const { screens, scale, seed } = content;
+  const camera = cameraFor(screens);
+  const hole = placeHole(screens, scale, camera);
+  const all = screens.flat();
+  const middle = { x: all.reduce((sum, p) => sum + p.x, 0) / all.length, y: all.reduce((sum, p) => sum + p.y, 0) / all.length };
+  const unit = scale * stretchAt(camera, middle);
+  const deepest = deepestOf(screens, scale, camera, hole);
+  // El disco se dibuja en un cuadrado que tiene que alcanzar para la elipse que se ve, torcida por la perspectiva; se
+  // mide hundido de más, porque las masas que pasan cerca lo hunden y lo agrandan.
+  const sunk = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
+  const discSide = 2.2 * DISC_EDGE * Math.max(Math.hypot(sunk.across.x, sunk.away.x), Math.hypot(sunk.across.y, sunk.away.y));
 
   const uniforms = {
-    uCenter: { value: new THREE.Vector2(hole.center.x, hole.center.y) },
-    uHorizon: { value: hole.horizon },
-    uPull: { value: hole.pull },
-    uSwirl: { value: SWIRL },
-    uCell: { value: CELL * content.scale },
+    uDents: { value: Array.from({ length: MAX_DENTS }, () => new THREE.Vector4()) },
+    uExtents: { value: Array.from({ length: MAX_DENTS }, () => new THREE.Vector4()) },
+    uCount: { value: 0 },
+    uEye: { value: new THREE.Vector2(camera.eye.x, camera.eye.y) },
+    uDistance: { value: camera.distance },
+    uCos: { value: camera.cos },
+    uSin: { value: camera.sin },
+    uBase: { value: camera.base },
+    uCell: { value: CELL * unit },
     uFlow: { value: new THREE.Vector2(...FLOW) },
     uTime: { value: 0 },
+    uDeep: { value: unit * 0.6 },
+    uSeen: { value: new THREE.Vector2() },
+    uHorizon: { value: hole.horizon },
+    uFlatten: { value: new THREE.Vector4(1, 0, 0, 1) },
     uPixels: { value: new THREE.Vector2(1, 1) },
     uSize: { value: hole.horizon * 0.12 },
   };
-  const sheet = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
-  sheet.translate((x0 + x1) / 2, (y0 + y1) / 2, 0);
-  const sheetMaterial = new THREE.ShaderMaterial({ uniforms, vertexShader: sheetVertex, fragmentShader: sheetFragment, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+  // Hasta que se sepa qué ve esta pantalla, no hay malla.
+  let sheet = new THREE.BufferGeometry();
+  let built: Circle | null = null;
+  const sheetMaterial = new THREE.ShaderMaterial({ uniforms, vertexShader: sheetVertex, fragmentShader: sheetFragment, side: THREE.DoubleSide });
+  // Segunda pasada: solo donde la malla queda detrás de lo ya dibujado, sumando sus líneas, tenues.
+  const hiddenMaterial = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: sheetVertex,
+    fragmentShader: sheetFragment,
+    defines: { HIDDEN: 1 },
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthFunc: THREE.GreaterDepth,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    // Corrida apenas hacia el ojo, para que la misma malla ya dibujada nunca pase por tapada.
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -4,
+  });
+
+  const disc = new THREE.PlaneGeometry(discSide, discSide);
+  const discMaterial = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: holeVertex,
+    fragmentShader: holeFragment,
+    transparent: true,
+    premultipliedAlpha: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    depthTest: false,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
 
   const count = STREAMS * TRAIL;
   const positions = new Float32Array(count * 3);
@@ -147,26 +295,80 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
 
   const root = new THREE.Group();
   const plane = new THREE.Mesh(sheet, sheetMaterial);
+  const hidden = new THREE.Mesh(sheet, hiddenMaterial);
+  const throat = new THREE.Mesh(disc, discMaterial);
   plane.renderOrder = 0;
-  matter.renderOrder = 1;
-  root.add(plane, matter);
+  hidden.renderOrder = 1;
+  throat.renderOrder = 2;
+  matter.renderOrder = 3;
+  root.add(plane, hidden, throat, matter);
+
+  function buildSheet(circle: Circle): void {
+    const bounds = viewBounds(camera, circle, deepest);
+    let next = new THREE.BufferGeometry();
+    if (bounds) {
+      const [width, height] = [bounds.right - bounds.left, bounds.near - bounds.far];
+      const step = Math.max((2 * circle.radius) / MESH_SEGMENTS, Math.sqrt((width * height) / MAX_VERTICES));
+      next = new THREE.PlaneGeometry(width, height, Math.max(1, Math.ceil(width / step)), Math.max(1, Math.ceil(height / step)));
+      next.translate((bounds.left + bounds.right) / 2, (bounds.far + bounds.near) / 2, 0);
+      // Los vértices quedan parejos en el lienzo, pero lo que se guarda es el punto de la malla que se ve ahí.
+      const vertices = next.attributes.position!;
+      for (let i = 0; i < vertices.count; i++) {
+        const rest = toSheet(camera, { x: vertices.getX(i), y: vertices.getY(i) }, 0)!;
+        vertices.setXY(i, rest.x, rest.y);
+      }
+    }
+    sheet.dispose();
+    sheet = next;
+    plane.geometry = sheet;
+    hidden.geometry = sheet;
+  }
 
   return {
     object: root,
     animated: true,
-    background: '#020308',
+    background: SKY,
+    setView(view) {
+      const seen = enclosingCircle(view);
+      // Si lo que se ve entra en el círculo armado, alcanza; se rearma si se sale o si sobra tanto que se pierde detalle.
+      const fits = built && Math.hypot(seen.center.x - built.center.x, seen.center.y - built.center.y) + seen.radius <= built.radius && seen.radius * VIEW_ROOM * VIEW_ROOM > built.radius;
+      if (fits) return;
+      built = { center: seen.center, radius: seen.radius * VIEW_ROOM };
+      buildSheet(built);
+    },
     update({ time, pixelWidth, pixelHeight }) {
       const t = Math.max(0, time);
       uniforms.uTime.value = t;
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
+
+      const alive = [hole.well, ...wellsAt(screens, scale, seed, hole.screen, camera, t)]
+        .map((well) => ({ well, dent: dentOf(well, t) }))
+        .filter((entry): entry is { well: Well; dent: Dent } => entry.dent !== null)
+        .slice(0, MAX_DENTS);
+      alive.forEach(({ well, dent }, i) => {
+        uniforms.uDents.value[i]!.set(dent.center.x, dent.center.y, dent.depth, dent.core);
+        // El agujero ya estaba antes de empezar: no larga onda.
+        const ripple = well.life === Infinity ? 0 : well.profile.depth * well.mass * well.unit * RIPPLE_HEIGHT;
+        uniforms.uExtents.value[i]!.set(dent.reach, t - well.born, ripple, well.unit);
+      });
+      uniforms.uCount.value = alive.length;
+
+      // El disco va dentro del embudo, que también se mueve cuando pasan cerca otras masas.
+      const bottom = depthAt(alive.map(({ dent }) => dent), hole.well.center) * DISC_LEVEL;
+      const frame = discFrame(camera, hole.well.center, bottom, hole.horizon);
+      const { across, away, seen } = frame;
+      const det = across.x * away.y - away.x * across.y;
+      // Inversa de la matriz de columnas (across, away), en el orden de columnas de mat2.
+      uniforms.uFlatten.value.set(away.y / det, -across.y / det, -away.x / det, across.x / det);
+      uniforms.uSeen.value.set(seen.x, seen.y);
       for (let stream = 0; stream < STREAMS; stream++) {
         for (let k = 0; k < TRAIL; k++) {
           const piece = infallAt(stream, t - k * 0.04);
           const index = stream * TRAIL + k;
-          const distance = piece.radius * hole.horizon;
-          positions[index * 3] = hole.center.x + Math.cos(piece.angle) * distance;
-          positions[index * 3 + 1] = hole.center.y + Math.sin(piece.angle) * distance;
-          glows[index] = piece.glow * (1 - k / TRAIL) * 0.9;
+          const { at, hidden } = infallSeen(frame, piece, hole.horizon);
+          positions[index * 3] = at.x;
+          positions[index * 3 + 1] = at.y;
+          glows[index] = hidden ? 0 : piece.glow * (1 - k / TRAIL) * 0.9;
         }
       }
       infall.attributes.position!.needsUpdate = true;
@@ -175,6 +377,9 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     dispose() {
       sheet.dispose();
       sheetMaterial.dispose();
+      hiddenMaterial.dispose();
+      disc.dispose();
+      discMaterial.dispose();
       infall.dispose();
       infallMaterial.dispose();
     },

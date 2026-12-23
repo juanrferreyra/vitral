@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { canvasToClipMatrix, type Mat3 } from '@vitral/shared/geometry';
+import { canvasToClipMatrix, screenQuad, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 import type { SceneTap } from '@vitral/shared/protocol';
 import type { SceneAudio } from '../audio/cues';
 
@@ -45,6 +45,11 @@ export interface Layer {
   interaction?: SceneInteraction;
   /** Para las escenas que muestran los nombres de la sala: se llama al armarla y cada vez que cambian. */
   setNames?(names: RoomName[]): void;
+  /**
+   * Qué parte del lienzo ve esta pantalla (sus cuatro esquinas), para las escenas que arman solo lo que se ve. Se llama
+   * al armarla, si ya se sabe, y cada vez que cambia.
+   */
+  setView?(view: Vec2[]): void;
   dispose(): void;
 }
 
@@ -58,6 +63,7 @@ export class WarpedRenderer {
   private camera = new THREE.Camera();
   private layer: Layer | null = null;
   private hasProjection = false;
+  private view: Vec2[] | null = null;
   private time: () => number = () => 0;
   private beforeFrame: (() => void) | null = null;
   private size = new THREE.Vector2();
@@ -87,6 +93,8 @@ export class WarpedRenderer {
     this.camera.projectionMatrix.set(...(clip as Parameters<THREE.Matrix4['set']>));
     this.camera.projectionMatrixInverse.identity();
     this.hasProjection = true;
+    this.view = screenQuad(screenToCanvas);
+    this.layer?.setView?.(this.view);
     this.render();
     return true;
   }
@@ -105,6 +113,7 @@ export class WarpedRenderer {
     this.layer = layer;
     this.renderer.setClearColor(layer?.background ?? '#000');
     if (layer) {
+      if (this.view) layer.setView?.(this.view);
       // La proyección es singular en z: el frustum que calcula Three no sirve para descartar objetos.
       layer.object.traverse((node) => (node.frustumCulled = false));
       this.scene.add(layer.object);
