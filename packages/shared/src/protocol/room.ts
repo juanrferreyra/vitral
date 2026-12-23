@@ -7,6 +7,7 @@ import {
   type DeviceState,
   type Playback,
   type RoomState,
+  type SceneTap,
   type Viewport,
 } from './messages';
 
@@ -22,7 +23,8 @@ export const TAP_INTERVAL_MS = 1000;
  * dura menos de 300 s); en el Saltarín, una estrella que sigue a la vista (el toque la alcanza hasta 25 s antes y la
  * vuelta dura menos de 60 s aun con 40 pantallas chicas y lejanas); en los fuegos, lo que dura un cohete con sus
  * chispas; en el rayo, lo que se ve un rayo más el tramo en que se decide si sale, y en la serpiente, lo que una fruta
- * tocada cambia del recorrido que se ve; en el río, lo que dura una ola de color. En las demás escenas no se guardan.
+ * tocada cambia del recorrido que se ve; en el río, lo que dura una ola de color, y en el agujero negro, lo que más dura
+ * una masa tocada antes de evaporarse. En las demás escenas no se guardan.
  */
 export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['grandprix', 300],
@@ -31,6 +33,7 @@ export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['lightning', 10],
   ['snake', 30],
   ['river', 10],
+  ['blackhole', 170],
 ]);
 /** Topes dentro de la ventana: lo que pasa de acá se rechaza, nunca desaloja un toque anterior. */
 export const MAX_TAPS_PER_DEVICE = 60;
@@ -211,7 +214,8 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
       const previous = own.at(-1);
       const tooSoon = previous && at - previous.at < TAP_INTERVAL_MS / 1000;
       if (tooSoon || own.length >= MAX_TAPS_PER_DEVICE || taps.length >= MAX_TAPS) return { ok: true, room };
-      return touched({ ...room, taps: [...taps, { device: device.number, at }] });
+      const tap: SceneTap = message.gesture ? { device: device.number, at, gesture: message.gesture } : { device: device.number, at };
+      return touched({ ...room, taps: [...taps, tap] });
     }
     case 'assetReady':
       return touched(updateDevice(room, deviceId, { assetReady: message.key }));

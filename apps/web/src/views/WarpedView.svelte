@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { rotateScreen, toMat3, type RotatedRect } from '@vitral/shared/geometry';
-  import { contentKey, playbackPosition, type Content } from '@vitral/shared/protocol';
+  import { project, rotateScreen, toMat3, type Mat3, type RotatedRect } from '@vitral/shared/geometry';
+  import { contentKey, MAX_HOLD, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
   import { SoundDirector } from '../audio/cues';
   import { playCues, unlockAudio } from '../audio/synth';
   import { videoSrc } from '../content/catalog';
@@ -12,7 +12,7 @@
   import { SyncedVideo } from '../playback/syncedVideo';
   import { imageLayer, videoLayer, type FramedLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
-  import { WarpedRenderer, type Layer, type TapHint } from '../render/warpedRenderer';
+  import { WarpedRenderer, type Layer, type Press, type TapHint } from '../render/warpedRenderer';
   import { sceneLayer } from '../scenes';
   import type { RoomClient } from '../net/roomClient.svelte';
 
@@ -76,11 +76,65 @@
     if (JSON.stringify(next) !== JSON.stringify(hint)) hint = next;
   }
 
-  function tap() {
-    if (!hintShown || !hint?.enabled || !client.room?.playback?.playing) return;
-    client.send({ type: 'tap' });
+  const canTap = () => hintShown && !!hint?.enabled && !!client.room?.playback?.playing;
+
+  function flash() {
     tapFlash++;
     flashing = true;
+  }
+
+  /** Lo que se ve en esta pantalla, con el giro ya aplicado: con esto un punto del dedo se pasa al lienzo. */
+  let screenToCanvas: Mat3 | null = null;
+  let pressing: { pointer: number; press: Press } | null = null;
+  /** Cuándo se mandó el último toque mantenido (ms del reloj local): la sala rechaza dos seguidos. */
+  let lastSent = -Infinity;
+  const canvasPoint = (event: PointerEvent) => project(screenToCanvas!, { x: event.clientX / width, y: event.clientY / height });
+
+  function pressStart(event: PointerEvent) {
+    const interaction = layer?.interaction;
+    if (!interaction?.press) {
+      if (!canTap()) return;
+      client.send({ type: 'tap' });
+      flash();
+      return;
+    }
+    if (event.button !== 0 || !canTap() || !screenToCanvas || performance.now() - lastSent < TAP_INTERVAL_MS) return;
+    // Si quedó uno sin terminar (un soltar que no llegó), el dedo nuevo manda.
+    if (pressing) pressCancel(pressing.pointer);
+    const at = canvasPoint(event);
+    // Así el soltar llega aunque el dedo salga de la pantalla; si el navegador no lo deja, igual sirve sin eso.
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Sin captura, un dedo que se va del borde termina en pointercancel o pointerup igual.
+    }
+    pressing = { pointer: event.pointerId, press: { from: at, to: at, since: position() } };
+    interaction.press(pressing.press);
+  }
+
+  function pressMove(event: PointerEvent) {
+    if (pressing?.pointer !== event.pointerId || !screenToCanvas) return;
+    pressing.press = { ...pressing.press, to: canvasPoint(event) };
+    layer?.interaction?.press?.(pressing.press);
+  }
+
+  function pressEnd(event: PointerEvent) {
+    if (pressing?.pointer !== event.pointerId) return;
+    const { from, to, since } = pressing.press;
+    pressing = null;
+    // Si mientras se mantenía se pausó o se dejó de ver la escena, el toque no hace nada.
+    if (!canTap()) return layer?.interaction?.press?.(null);
+    const hold = Math.min(MAX_HOLD, Math.max(0, position() - since));
+    layer?.interaction?.press?.({ from, to, since, hold });
+    client.send({ type: 'tap', gesture: { from, to, hold } });
+    lastSent = performance.now();
+    flash();
+  }
+
+  function pressCancel(pointer: number) {
+    if (pressing?.pointer !== pointer) return;
+    pressing = null;
+    layer?.interaction?.press?.(null);
   }
 
   /** Qué sonidos de la escena caen en esta pantalla (ver SoundDirector). */
@@ -91,6 +145,7 @@
     if (!renderer || !homography) return;
     appliedAngle = tracker.current.angle;
     const screen = appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography;
+    screenToCanvas = screen;
     renderer.setHomography(screen);
     sound?.setScreen(screen);
   }
@@ -210,6 +265,7 @@
     untrack(() => {
       video?.dispose();
       video = null;
+      pressing = null;
       layer = buildLayer(content, room.framing ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 });
       renderer!.setLayer(layer);
       sound = layer?.audio ? new SoundDirector(layer.audio) : null;
@@ -271,6 +327,8 @@
   });
 </script>
 
+<svelte:document onvisibilitychange={() => document.hidden && pressing && pressCancel(pressing.pointer)} />
+
 <svelte:window
   onpointerup={unlockAudio}
   onclick={unlockAudio}
@@ -280,7 +338,16 @@
   }}
 />
 
-<canvas bind:this={canvas} class="fill" class:hidden={!homography} onpointerdown={tap}></canvas>
+<canvas
+  bind:this={canvas}
+  class="fill"
+  class:hidden={!homography}
+  onpointerdown={pressStart}
+  onpointermove={pressMove}
+  onpointerup={pressEnd}
+  onpointercancel={(event) => pressCancel(event.pointerId)}
+  onlostpointercapture={(event) => pressCancel(event.pointerId)}
+></canvas>
 
 {#if !homography}
   <main class="fill center lost">
@@ -311,6 +378,8 @@
     width: 100%;
     height: 100%;
     display: block;
+    /* Mantener apretado y deslizar es parte de algunas escenas: que el navegador no lo tome como scroll o zoom. */
+    touch-action: none;
   }
   .hidden {
     visibility: hidden;

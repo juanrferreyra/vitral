@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -58,6 +58,11 @@ export type Framing = z.infer<typeof framingSchema>;
 
 /** Punto del lienzo: las pantallas quedan cerca de [0, 1]; el tope evita desbordes a infinito en las escenas. */
 const canvasPoint = z.object({ x: finite.min(-100).max(100), y: finite.min(-100).max(100) });
+
+/** Más que esto no cambia nada en ninguna escena: el tope evita guardar números absurdos. */
+export const MAX_HOLD = 30;
+/** Cómo fue el toque, para las escenas en que se mantiene apretado (ver TapGesture). */
+const tapGestureSchema = z.object({ from: canvasPoint, to: canvasPoint, hold: finite.min(0).max(MAX_HOLD) });
 
 /** Se interpola en rutas de archivos (videos/{id}.mp4): solo minúsculas, dígitos y guiones. */
 const contentId = z.string().regex(/^[a-z0-9-]{1,40}$/);
@@ -142,7 +147,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('assetReady'), key: z.string().max(120) }),
   /** El dueño de la pantalla la tocó durante una escena (ver SceneTap). */
-  z.object({ type: z.literal('tap') }),
+  z.object({ type: z.literal('tap'), gesture: tapGestureSchema.optional() }),
   z.object({ type: z.literal('motion'), angle: finite.min(-2 * Math.PI).max(2 * Math.PI), moved: z.boolean() }),
   /** Sincronización de reloj: el servidor responde solo a quien pregunta, sin tocar el estado. */
   z.object({ type: z.literal('clockPing'), t0: finite }),
@@ -184,6 +189,17 @@ export interface ScreenMotion {
 export interface SceneTap {
   device: number;
   at: number;
+  gesture?: TapGesture;
+}
+
+/**
+ * En las escenas en que se mantiene apretado, el toque se manda al soltar: dónde se apoyó el dedo (`from`), dónde se
+ * soltó (`to`), en el lienzo, y cuántos segundos se mantuvo (`hold`).
+ */
+export interface TapGesture {
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  hold: number;
 }
 
 export interface RoomState {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_HOLD,
   PROTOCOL_VERSION,
   contentKey,
   isRoomCode,
@@ -262,8 +263,32 @@ describe('reproducción', () => {
     expect(tapped.taps).toEqual([{ device: anaNumber, at: 3 + TAP_LEAD_MS / 1000 }]);
   });
 
+  it('guarda cómo fue el toque cuando se mantuvo apretado, igual para todas las pantallas', () => {
+    const gesture = { from: { x: 0.31, y: 0.42 }, to: { x: 0.36, y: 0.4 }, hold: 1.75 };
+    const tapped = at(racingRoom(), ana, { type: 'tap', gesture }, 10_000 + PLAY_LEAD_MS + 3_000);
+    const anaNumber = tapped.devices.find((d) => d.id === ana)!.number;
+
+    expect(tapped.taps).toEqual([{ device: anaNumber, at: 3 + TAP_LEAD_MS / 1000, gesture }]);
+  });
+
+  it('en el agujero negro guarda los toques mantenidos, con el gesto más largo que se acepta', () => {
+    const gesture = { from: { x: 0.31, y: 0.42 }, to: { x: 0.31, y: 0.42 }, hold: MAX_HOLD };
+    const tapped = at(racingRoom({ ...race, id: 'blackhole' }), ana, { type: 'tap', gesture }, 20_000);
+
+    expect(tapped.taps?.[0]?.gesture).toEqual(gesture);
+  });
+
+  it('rechaza un toque con un gesto fuera de rango', () => {
+    const tooLong = { from: { x: 0.3, y: 0.4 }, to: { x: 0.3, y: 0.4 }, hold: MAX_HOLD + 1 };
+    const farAway = { from: { x: 1e9, y: 0.4 }, to: { x: 0.3, y: 0.4 }, hold: 1 };
+    const negative = { from: { x: 0.3, y: 0.4 }, to: { x: 0.3, y: 0.4 }, hold: -0.5 };
+
+    [tooLong, farAway, negative].forEach((gesture) => expect(parseClientMessage({ type: 'tap', gesture })).toBeNull());
+    expect(parseClientMessage({ type: 'tap' })).toEqual({ type: 'tap' });
+  });
+
   it('ignora los toques sin una escena interactiva en marcha, de quien no muestra la escena y las ráfagas', () => {
-    const otherScene = racingRoom({ ...race, id: 'blackhole' });
+    const otherScene = racingRoom({ ...race, id: 'names' });
     const paused = at(racingRoom(), juan, { type: 'pause' }, 15_000);
     const firstTap = at(racingRoom(), ana, { type: 'tap' }, 20_000);
     const burst = at(firstTap, ana, { type: 'tap' }, 20_000 + TAP_INTERVAL_MS / 2);

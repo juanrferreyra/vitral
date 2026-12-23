@@ -19,12 +19,27 @@ export interface TapHint {
   enabled: boolean;
 }
 
+/** Un dedo apoyado en esta pantalla, en las escenas en que se mantiene apretado. Los puntos van en el lienzo. */
+export interface Press {
+  from: Vec2;
+  to: Vec2;
+  /** Posición de la reproducción (s) en que se apoyó. */
+  since: number;
+  /** Cuánto se mantuvo, una vez que se soltó: el toque tarda en volver de la sala y mientras tanto se sigue mostrando. */
+  hold?: number;
+}
+
 /** Lo que pueden hacer los dueños de las pantallas tocándolas durante una escena, sin romper la sincronía. */
 export interface SceneInteraction {
   /** Toques de la sala en el orden en que llegaron: la escena se recalcula con ellos igual en todas las pantallas. */
   setTaps(taps: SceneTap[]): void;
   /** Qué mostrarle al dueño de la pantalla `device` en el segundo `time` de la reproducción, o null si nada. */
   hint(device: number, time: number): TapHint | null;
+  /**
+   * Si la escena lo tiene, el toque se mantiene apretado: se manda al soltar, con su gesto, y mientras tanto solo esta
+   * pantalla lo muestra, con lo que se le pasa acá (null al cancelarse).
+   */
+  press?(press: Press | null): void;
 }
 
 /** Nombre con el que se sumó a la sala cada pantalla, por su número. */

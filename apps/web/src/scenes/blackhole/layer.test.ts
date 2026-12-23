@@ -58,4 +58,169 @@ describe('capa del agujero negro', () => {
     expect(sheetOf()).not.toBe(first);
     layer.dispose();
   });
+
+  describe('masas que se suman tocando', () => {
+    const screens = layouts['tres pantallas'];
+    const owners = [4, 7, 9];
+    const finger = { x: 0.4, y: 0.38 };
+    const holdTap = { device: 7, at: 20, gesture: { from: finger, to: finger, hold: 1.5 } };
+    const build = () => {
+      const layer = sceneLayer(sceneContent('blackhole', screens, 7, owners))!;
+      const frame = (time: number) => layer.update?.({ time, pixelWidth: 640, pixelHeight: 360 });
+      const dentCount = () => ((layer.object.children[0] as THREE.Mesh).material as THREE.ShaderMaterial).uniforms.uCount!.value as number;
+      const sphereSlots = () => (layer.object.children[4] as THREE.Mesh).geometry.attributes;
+      const sphereAt = (slot: number) => Array.from((sphereSlots().aSphere!.array as Float32Array).slice(slot * 12, slot * 12 + 3));
+      const ringAt = (slot: number) => (sphereSlots().aPaint!.array as Float32Array)[slot * 16 + 3]!;
+      const firstSphere = () => sphereAt(0);
+      return { layer, frame, dentCount, firstSphere, sphereAt, ringAt };
+    };
+
+    it('invita a mantener apretado solo a los dueños de las pantallas, y no justo después de su toque', () => {
+      const { layer } = build();
+      layer.interaction!.setTaps([holdTap]);
+
+      expect(layer.interaction!.hint(9, 30)?.enabled).toBe(true);
+      expect(layer.interaction!.hint(7, 19.5)?.enabled).toBe(false);
+      expect(layer.interaction!.hint(7, 30)?.enabled).toBe(true);
+      expect(layer.interaction!.hint(12, 30)).toBeNull();
+      layer.dispose();
+    });
+
+    it('un toque mantenido suma un pozo con su esfera desde que hace efecto, y uno de quien no tiene pantalla no', () => {
+      const { layer, frame, dentCount, firstSphere } = build();
+      const stranger = { ...holdTap, device: 12 };
+      frame(19);
+      const untouchedBefore = dentCount();
+      frame(25);
+      const untouchedAfter = dentCount();
+
+      layer.interaction!.setTaps([holdTap, stranger]);
+      frame(19);
+      const beforeEffect = dentCount();
+      frame(25);
+
+      expect(beforeEffect).toBe(untouchedBefore);
+      expect(dentCount()).toBe(untouchedAfter + 1);
+      expect(firstSphere()[2]).toBeGreaterThan(0);
+      layer.dispose();
+    });
+
+    it('la esfera crece bajo el dedo mientras se mantiene, queda al soltar hasta que vuelve el toque y se va si se cancela', () => {
+      const { layer, frame, firstSphere } = build();
+
+      layer.interaction!.press!({ from: finger, to: finger, since: 10 });
+      frame(10.5);
+      const early = firstSphere()[2]!;
+      frame(12);
+      const later = firstSphere()[2]!;
+      layer.interaction!.press!({ from: finger, to: finger, since: 10, hold: 2 });
+      frame(12.4);
+      const released = firstSphere()[2]!;
+      layer.interaction!.press!(null);
+      frame(12.5);
+
+      expect(later).toBeGreaterThan(early);
+      expect(released).toBeCloseTo(later, 6);
+      expect(firstSphere()[2]).toBe(0);
+      layer.dispose();
+    });
+
+    it('si se cancela mientras se mantiene, no queda ni la esfera ni el anillo que marcaba el tope', () => {
+      const { layer, frame, firstSphere, ringAt } = build();
+
+      layer.interaction!.press!({ from: finger, to: finger, since: 10 });
+      frame(11);
+      const ringWhileHolding = ringAt(0);
+      layer.interaction!.press!(null);
+      frame(11.1);
+
+      expect(ringWhileHolding).toBeGreaterThan(0);
+      expect(firstSphere()[2]).toBe(0);
+      expect(ringAt(0)).toBe(0);
+      layer.dispose();
+    });
+
+    it('la esfera del dedo se va cuando el toque vuelve de la sala, o si la sala no lo acepta', () => {
+      const { layer, frame, firstSphere, sphereAt } = build();
+      const landed = { device: 7, at: 12.6, gesture: { from: finger, to: finger, hold: 2 } };
+
+      layer.interaction!.press!({ from: finger, to: finger, since: 10, hold: 2 });
+      layer.interaction!.setTaps([landed]);
+      frame(12.7);
+      const spheresAfterLanding = firstSphere()[2]!;
+      layer.interaction!.setTaps([]);
+      layer.interaction!.press!({ from: finger, to: finger, since: 10, hold: 2 });
+      frame(14);
+      const waiting = firstSphere()[2]!;
+      frame(15.1);
+
+      expect(spheresAfterLanding).toBeGreaterThan(0);
+      expect(sphereAt(1)[2]).toBe(0);
+      expect(waiting).toBeGreaterThan(0);
+      expect(firstSphere()[2]).toBe(0);
+      layer.dispose();
+    });
+
+    it('al volver el toque la esfera queda donde estaba bajo el dedo, y la malla se hunde debajo', () => {
+      const { layer, frame, firstSphere } = build();
+      const landed = { device: 7, at: 12.6, gesture: { from: finger, to: finger, hold: 2 } };
+
+      layer.interaction!.press!({ from: finger, to: finger, since: 10, hold: 2 });
+      frame(12.5);
+      const [, underFinger] = firstSphere();
+      layer.interaction!.setTaps([landed]);
+      frame(12.65);
+      const [, justLanded] = firstSphere();
+
+      expect(Math.abs(justLanded! - underFinger!)).toBeLessThan(0.01);
+      layer.dispose();
+    });
+
+    it('un toque fuera de la pantalla de quien lo hizo no suma masa', () => {
+      const { layer, frame, dentCount } = build();
+      const onSomeoneElses = { device: 7, at: 20, gesture: { from: { x: 0.05, y: 0.35 }, to: { x: 0.05, y: 0.35 }, hold: 2 } };
+      frame(23);
+      const untouched = dentCount();
+
+      layer.interaction!.setTaps([onSomeoneElses]);
+      frame(23);
+
+      expect(dentCount()).toBe(untouched);
+      layer.dispose();
+    });
+
+    it('de cada pantalla cuentan solo sus toques más nuevos', () => {
+      const { layer, frame, dentCount } = build();
+      const spot = (k: number) => ({ x: 0.33 + (k % 5) * 0.02, y: 0.36 + Math.floor(k / 5) * 0.015 });
+      const burst = Array.from({ length: 12 }, (_, k) => ({ device: 7, at: 10 + k * 1.1, gesture: { from: spot(k), to: spot(k), hold: 2 } }));
+      frame(23);
+      const untouched = dentCount();
+
+      layer.interaction!.setTaps(burst);
+      frame(23);
+
+      expect(dentCount()).toBe(untouched + 6);
+      layer.dispose();
+    });
+
+    it('con la sala llena de toques no pasa de los pozos que entran y las masas de las pantallas siguen', () => {
+      const crowdOwners = crowd.map((_, k) => k);
+      const layer = sceneLayer(sceneContent('blackhole', crowd, 7, crowdOwners))!;
+      const material = (layer.object.children[0] as THREE.Mesh).material as THREE.ShaderMaterial;
+      const centers = crowd.map((quad) => ({ x: quad.reduce((sum, p) => sum + p.x, 0) / 4, y: quad.reduce((sum, p) => sum + p.y, 0) / 4 }));
+      const flood = crowdOwners.flatMap((device) => [0, 1, 2].map((k) => ({ device, at: 10 + k * 1.2, gesture: { from: centers[device]!, to: centers[device]!, hold: 0.4 } })));
+      const dentsNow = (count: number) => (material.uniforms.uDents!.value as THREE.Vector4[]).slice(0, count).map((dent) => dent.toArray());
+      layer.update?.({ time: 14, pixelWidth: 640, pixelHeight: 360 });
+      const untouched = material.uniforms.uCount!.value as number;
+      const screensOwn = dentsNow(untouched);
+
+      layer.interaction!.setTaps(flood);
+      layer.update?.({ time: 14, pixelWidth: 640, pixelHeight: 360 });
+
+      expect(material.uniforms.uCount!.value).toBe(64);
+      expect(untouched).toBeLessThan(64);
+      expect(dentsNow(untouched)).toEqual(screensOwn);
+      layer.dispose();
+    });
+  });
 });

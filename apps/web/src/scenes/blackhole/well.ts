@@ -1,4 +1,5 @@
 import { polygonArea, type Vec2 } from '@vitral/shared/geometry';
+import type { SceneTap } from '@vitral/shared/protocol';
 import { seededRandom } from '../random';
 
 /**
@@ -225,8 +226,46 @@ const sizeOf = (quad: Vec2[], scale: number) => Math.sqrt(Math.abs(polygonArea(q
  */
 export function deepestOf(screens: Vec2[][], scale: number, camera: Camera, hole: Hole): number {
   const unit = scale * Math.max(...screens.flat().map((p) => stretchAt(camera, p)));
-  const largest = Math.max(...screens.map((quad) => sizeOf(quad, scale)));
+  const largest = Math.max(TAP_MASS.most, ...screens.map((quad) => sizeOf(quad, scale)));
   return 1.2 * (HOLE.depth * hole.well.unit + STAR.depth * largest * unit);
+}
+
+/**
+ * Hondura que se dibuja para una suma de pozos: igual a la suma mientras es moderada, y después se frena sin llegar
+ * nunca a `deepest`. Hace falta porque las masas que se tocan pueden apilarse sin límite en un mismo lugar, y la malla
+ * solo alcanza para lo que se hunde hasta `deepest`. El shader hace la misma cuenta.
+ */
+export function settledDepth(depth: number, deepest: number): number {
+  const knee = SETTLE_KNEE * deepest;
+  if (depth <= knee) return depth;
+  const room = SETTLE_CAP * deepest - knee;
+  return knee + room * (1 - 1 / (1 + (depth - knee) / room));
+}
+export const SETTLE_KNEE = 0.6;
+export const SETTLE_CAP = 0.95;
+
+/**
+ * Masa que deja un toque en la malla: crece mientras se mantiene apretado, de `least` a `most` (en tamaños de
+ * pantalla), y llega al máximo a los HOLD_FULL segundos.
+ */
+export const TAP_MASS = { least: 0.25, most: 2 };
+export const HOLD_FULL = 3;
+
+export function tapMass(hold: number): number {
+  return TAP_MASS.least + (TAP_MASS.most - TAP_MASS.least) * Math.min(Math.max(hold, 0) / HOLD_FULL, 1);
+}
+
+/**
+ * Pozo que deja un toque mantenido: el fondo cae donde se apoyó el dedo y empieza a hundirse cuando el toque hace
+ * efecto. Null si el toque no trae gesto o cayó del otro lado del horizonte.
+ */
+export function tapWell(tap: SceneTap, scale: number, camera: Camera): Well | null {
+  if (!tap.gesture || !toSheet(camera, tap.gesture.from, 0)) return null;
+  const mass = tapMass(tap.gesture.hold);
+  const unit = scale * stretchAt(camera, tap.gesture.from);
+  const center = toSheet(camera, tap.gesture.from, STAR.depth * mass * unit);
+  if (!center) return null;
+  return { center, mass, unit, born: tap.at, life: lifetimeOf(mass), profile: STAR };
 }
 
 /** Rectángulo del lienzo: `near` es el lado de abajo (el de la base) y `far` el de arriba (el del horizonte). */

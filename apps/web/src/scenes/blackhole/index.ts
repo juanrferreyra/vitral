@@ -1,7 +1,40 @@
 import * as THREE from 'three';
-import { MAX_DEVICES_PER_ROOM, type Content } from '@vitral/shared/protocol';
-import type { Layer } from '../../render/warpedRenderer';
-import { cameraFor, deepestOf, dentOf, depthAt, DISC_EDGE, DISC_LEVEL, discFrame, HOLE, infallAt, infallSeen, placeHole, enclosingCircle, STREAMS, stretchAt, toSheet, viewBounds, wellsAt, type Circle, type Dent, type Well } from './well';
+import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
+import { MAX_TAPS_PER_DEVICE, TAP_INTERVAL_MS, TAP_LEAD_MS, type Content, type SceneTap } from '@vitral/shared/protocol';
+import { colorFor } from '../../lib/device';
+import type { Layer, Press } from '../../render/warpedRenderer';
+import {
+  cameraFor,
+  deepestOf,
+  dentOf,
+  depthAt,
+  DISC_EDGE,
+  DISC_LEVEL,
+  discFrame,
+  enclosingCircle,
+  GROW,
+  HOLD_FULL,
+  HOLE,
+  infallAt,
+  infallSeen,
+  massAt,
+  placeHole,
+  SETTLE_CAP,
+  SETTLE_KNEE,
+  settledDepth,
+  STREAMS,
+  stretchAt,
+  TAP_MASS,
+  tapMass,
+  tapWell,
+  toSheet,
+  toWall,
+  viewBounds,
+  wellsAt,
+  type Circle,
+  type Dent,
+  type Well,
+} from './well';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
 
@@ -20,8 +53,22 @@ const MAX_VERTICES = 150_000;
  * entra en él: así no se rearma a cada rato mientras el teléfono gira o se corre un poco.
  */
 const VIEW_ROOM = 1.2;
-/** Cuántos pozos puede dibujar el shader a la vez: uno por pantalla, contando el agujero. */
-const MAX_DENTS = MAX_DEVICES_PER_ROOM;
+/**
+ * Cuántos pozos puede dibujar el shader a la vez: el agujero, uno por pantalla y los que dejan los toques, que si son
+ * más quedan afuera los más viejos. Son dos vec4 por pozo, y WebGL2 asegura 256 para todo el shader de vértices.
+ */
+const MAX_DENTS = 64;
+/** Radio de la esfera de una masa tocada, por unidad de masa y relativo al tamaño de una pantalla. */
+const SPHERE = 0.08;
+/** Si el toque no vuelve de la sala en este tiempo (s), lo rechazó: la esfera que se estaba mostrando se va. */
+const PRESS_TIMEOUT = 3;
+/**
+ * Masas tocadas que cuentan a la vez por pantalla, las más nuevas: así una sola persona no llena los pozos que puede
+ * dibujar el shader y las masas de las pantallas siempre tienen lugar.
+ */
+const TAPS_PER_SCREEN = 6;
+/** Cuánto puede caer un toque fuera de la pantalla de quien lo hizo (relativo a su tamaño), por el giro medido. */
+const TAP_MARGIN = 0.15;
 /**
  * Onda que larga cada masa al aparecer: velocidad y largo (relativos al tamaño de una pantalla en la malla), alto
  * (relativo a la hondura), cuánto tarda en levantarse y cuánto dura.
@@ -50,6 +97,7 @@ const sheetVertex = /* glsl */ `
   uniform float uCos;
   uniform float uSin;
   uniform float uBase;
+  uniform float uDeepest;
   varying vec2 vRest;
   varying float vDepth;
   varying vec2 vSlope;
@@ -79,6 +127,14 @@ const sheetVertex = /* glsl */ `
         float life = min(age / ${RIPPLE_RISE.toFixed(2)}, 1.0) * (1.0 - age / ${RIPPLE_LIFE.toFixed(1)});
         depth += extent.z * sin(front * 6.2832) * exp(-front * front) * life * fade * fade;
       }
+    }
+    // La misma cuenta que settledDepth: muchas masas apiladas no hunden la malla más de lo que ella alcanza.
+    float knee = ${SETTLE_KNEE.toFixed(2)} * uDeepest;
+    if (depth > knee) {
+      float room = ${SETTLE_CAP.toFixed(2)} * uDeepest - knee;
+      float over = 1.0 + (depth - knee) / room;
+      depth = knee + room * (1.0 - 1.0 / over);
+      slope /= over * over;
     }
     vRest = p;
     vDepth = depth;
@@ -200,11 +256,59 @@ const pointFragment = /* glsl */ `
   }
 `;
 
+const sphereVertex = /* glsl */ `
+  attribute vec2 aCorner;
+  // Centro y radio de la esfera; color y radio del anillo que marca hasta dónde puede crecer (0 si no hay).
+  attribute vec3 aSphere;
+  attribute vec4 aPaint;
+  varying vec2 vLocal;
+  varying float vRadius;
+  varying vec3 vColor;
+  varying float vRing;
+  void main() {
+    float extent = max(aSphere.z, aPaint.w) * 1.15;
+    vLocal = aCorner * extent;
+    vRadius = aSphere.z;
+    vColor = aPaint.rgb;
+    vRing = aPaint.w;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(aSphere.xy + vLocal, 0.0, 1.0);
+  }
+`;
+
+const sphereFragment = /* glsl */ `
+  varying vec2 vLocal;
+  varying float vRadius;
+  varying vec3 vColor;
+  varying float vRing;
+  void main() {
+    float r = length(vLocal);
+    float edge = fwidth(r);
+    vec4 color = vec4(0.0);
+    if (vRing > 0.0) {
+      float ring = (1.0 - smoothstep(edge, 2.0 * edge, abs(r - vRing))) * 0.55;
+      color = vec4(vColor * ring, ring);
+    }
+    if (vRadius > 0.0 && r < vRadius) {
+      // Una esfera iluminada desde arriba a la izquierda (en el lienzo, y crece hacia abajo).
+      vec2 facing = vLocal / vRadius;
+      vec3 normal = vec3(facing, sqrt(max(1.0 - dot(facing, facing), 0.0)));
+      vec3 light = normalize(vec3(-0.45, -0.6, 0.66));
+      float lit = max(dot(normal, light), 0.0);
+      float shine = pow(max(dot(reflect(-light, normal), vec3(0.0, 0.0, 1.0)), 0.0), 24.0);
+      vec3 body = vColor * (0.16 + 0.84 * lit) + vec3(shine * 0.6);
+      float alpha = 1.0 - smoothstep(vRadius - edge, vRadius, r);
+      color = vec4(body * alpha, alpha) + color * (1.0 - alpha);
+    }
+    gl_FragColor = color;
+  }
+`;
+
 /**
  * Agujero negro: la malla del espacio-tiempo, un piso que se pierde en el horizonte, se hunde donde hay masa, como en el
  * dibujo de la gravedad que deforma el espacio. Cada pantalla tiene a ratos una masa de su tamaño que se evapora, y en
  * la más grande hay un agujero negro que no se va nunca, con su disco de acreción y materia que cae en espiral. Las
- * líneas de la malla se corren sin parar, pero los pozos quedan quietos. Todo es función del tiempo y de la semilla.
+ * líneas de la malla se corren sin parar, pero los pozos quedan quietos. Manteniendo apretada la pantalla se suma una
+ * masa, más grande cuanto más se mantiene, que también se evapora. Todo es función del tiempo, la semilla y los toques.
  */
 export function blackHoleLayer(content: SceneContent): Layer | null {
   if (!content.screens?.length) return null;
@@ -215,6 +319,21 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const middle = { x: all.reduce((sum, p) => sum + p.x, 0) / all.length, y: all.reduce((sum, p) => sum + p.y, 0) / all.length };
   const unit = scale * stretchAt(camera, middle);
   const deepest = deepestOf(screens, scale, camera, hole);
+  const owners = content.owners ?? [];
+  let taps: SceneTap[] = [];
+  let tapped: { device: number; well: Well }[] = [];
+  let press: Press | null = null;
+  // Un toque solo vale sobre la pantalla de quien lo hizo (con un poco de margen): si no, cualquiera pondría masas en
+  // la pantalla de otro, o lejísimos, ocupando lugar.
+  const roomy = screens.map((quad) => {
+    const middle = { x: quad.reduce((sum, p) => sum + p.x, 0) / quad.length, y: quad.reduce((sum, p) => sum + p.y, 0) / quad.length };
+    return quad.map((p) => ({ x: middle.x + (p.x - middle.x) * (1 + TAP_MARGIN), y: middle.y + (p.y - middle.y) * (1 + TAP_MARGIN) }));
+  });
+  const ownScreen = (device: number, at: Vec2) => {
+    const screen = owners.indexOf(device);
+    return screen >= 0 && insideQuad(roomy[screen]!, at);
+  };
+  let pressColor = new THREE.Color('#ffffff');
   // El disco se dibuja en un cuadrado que tiene que alcanzar para la elipse que se ve, torcida por la perspectiva; se
   // mide hundido de más, porque las masas que pasan cerca lo hunden y lo agrandan.
   const sunk = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
@@ -229,6 +348,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     uCos: { value: camera.cos },
     uSin: { value: camera.sin },
     uBase: { value: camera.base },
+    uDeepest: { value: deepest },
     uCell: { value: CELL * unit },
     uFlow: { value: new THREE.Vector2(...FLOW) },
     uTime: { value: 0 },
@@ -293,6 +413,51 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const matter = new THREE.Points(infall, infallMaterial);
   matter.frustumCulled = false;
 
+  // Las esferas de las masas tocadas, y la que crece bajo el dedo mientras se mantiene apretado.
+  const SPHERES = MAX_DENTS + 1;
+  const spheres = new THREE.BufferGeometry();
+  const corners = new Float32Array(SPHERES * 8);
+  const sphereAt = new Float32Array(SPHERES * 12);
+  const paints = new Float32Array(SPHERES * 16);
+  const indices: number[] = [];
+  for (let i = 0; i < SPHERES; i++) {
+    corners.set([-1, -1, 1, -1, 1, 1, -1, 1], i * 8);
+    indices.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3);
+  }
+  spheres.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPHERES * 12), 3));
+  spheres.setAttribute('aCorner', new THREE.BufferAttribute(corners, 2));
+  spheres.setAttribute('aSphere', new THREE.BufferAttribute(sphereAt, 3));
+  spheres.setAttribute('aPaint', new THREE.BufferAttribute(paints, 4));
+  spheres.setIndex(indices);
+  const sphereMaterial = new THREE.ShaderMaterial({
+    vertexShader: sphereVertex,
+    fragmentShader: sphereFragment,
+    transparent: true,
+    premultipliedAlpha: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    depthTest: false,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const balls = new THREE.Mesh(spheres, sphereMaterial);
+  const paintOf = new Map<number, THREE.Color>();
+  const colorOfDevice = (device: number) => {
+    let found = paintOf.get(device);
+    if (!found) paintOf.set(device, (found = new THREE.Color(colorFor(device))));
+    return found;
+  };
+  let drawn = 0;
+  const drawSphere = (center: { x: number; y: number }, radius: number, color: THREE.Color, ring: number) => {
+    if (drawn >= SPHERES) return;
+    for (let k = 0; k < 4; k++) {
+      sphereAt.set([center.x, center.y, radius], (drawn * 4 + k) * 3);
+      paints.set([color.r, color.g, color.b, ring], (drawn * 4 + k) * 4);
+    }
+    drawn++;
+  };
+
   const root = new THREE.Group();
   const plane = new THREE.Mesh(sheet, sheetMaterial);
   const hidden = new THREE.Mesh(sheet, hiddenMaterial);
@@ -301,7 +466,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   hidden.renderOrder = 1;
   throat.renderOrder = 2;
   matter.renderOrder = 3;
-  root.add(plane, hidden, throat, matter);
+  balls.renderOrder = 4;
+  root.add(plane, hidden, throat, matter, balls);
 
   function buildSheet(circle: Circle): void {
     const bounds = viewBounds(camera, circle, deepest);
@@ -328,6 +494,30 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     object: root,
     animated: true,
     background: SKY,
+    interaction: {
+      setTaps(next) {
+        taps = next;
+        tapped = next
+          .filter((tap) => tap.gesture && ownScreen(tap.device, tap.gesture.from))
+          .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera) }))
+          .filter((entry): entry is { device: number; well: Well } => entry.well !== null);
+      },
+      hint(device, time) {
+        if (!owners.includes(device)) return null;
+        pressColor = colorOfDevice(device);
+        // La sala rechaza dos toques muy seguidos de la misma pantalla: que la pastilla no invite a uno que no va a entrar.
+        const own = taps.filter((tap) => tap.device === device);
+        const last = own.at(-1);
+        const soon = Math.max(0, time) + TAP_LEAD_MS / 1000;
+        if (last && soon - last.at < TAP_INTERVAL_MS / 1000) return { text: 'Soltando la masa…', color: colorFor(device), enabled: false };
+        // La sala tampoco acepta más de MAX_TAPS_PER_DEVICE toques de una pantalla dentro de lo que guarda.
+        if (own.length >= MAX_TAPS_PER_DEVICE) return { text: 'Esperá a que se evaporen algunas masas', color: colorFor(device), enabled: false };
+        return { text: 'Mantené apretado para sumar una masa', color: colorFor(device), enabled: true };
+      },
+      press(next) {
+        press = next;
+      },
+    },
     setView(view) {
       const seen = enclosingCircle(view);
       // Si lo que se ve entra en el círculo armado, alcanza; se rearma si se sale o si sobra tanto que se pierde detalle.
@@ -341,7 +531,17 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       uniforms.uTime.value = t;
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
 
-      const alive = [hole.well, ...wellsAt(screens, scale, seed, hole.screen, camera, t)]
+      // De cada pantalla cuentan sus toques más nuevos; si aun así no entran todos, quedan afuera los más viejos.
+      const perScreen = new Map<number, number>();
+      const fromTaps = tapped
+        .filter(({ well }) => t >= well.born && t < well.born + well.life)
+        .reverse()
+        .filter(({ device }) => {
+          const count = perScreen.get(device) ?? 0;
+          perScreen.set(device, count + 1);
+          return count < TAPS_PER_SCREEN;
+        });
+      const alive = [hole.well, ...wellsAt(screens, scale, seed, hole.screen, camera, t), ...fromTaps.map(({ well }) => well)]
         .map((well) => ({ well, dent: dentOf(well, t) }))
         .filter((entry): entry is { well: Well; dent: Dent } => entry.dent !== null)
         .slice(0, MAX_DENTS);
@@ -354,7 +554,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       uniforms.uCount.value = alive.length;
 
       // El disco va dentro del embudo, que también se mueve cuando pasan cerca otras masas.
-      const bottom = depthAt(alive.map(({ dent }) => dent), hole.well.center) * DISC_LEVEL;
+      const dents = alive.map(({ dent }) => dent);
+      const bottom = settledDepth(depthAt(dents, hole.well.center), deepest) * DISC_LEVEL;
       const frame = discFrame(camera, hole.well.center, bottom, hole.horizon);
       const { across, away, seen } = frame;
       const det = across.x * away.y - away.x * across.y;
@@ -373,8 +574,40 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       }
       infall.attributes.position!.needsUpdate = true;
       infall.attributes.aGlow!.needsUpdate = true;
+
+      drawn = 0;
+      const shown = new Set(alive.map(({ well }) => well));
+      fromTaps
+        .filter(({ well }) => shown.has(well))
+        .map(({ device, well }) => {
+          // Mientras se hunde ya tiene todo su tamaño (es la misma que se vio crecer bajo el dedo); después se evapora.
+          const mass = t - well.born < GROW ? well.mass : massAt(well, t);
+          // Se queda donde estaba el dedo mientras la malla se hunde debajo, y después baja con lo que la hundan otras.
+          const sunk = Math.max(depthAt(dents, well.center), well.profile.depth * well.mass * well.unit);
+          return { device, radius: SPHERE * mass * scale, seen: toWall(camera, well.center, settledDepth(sunk, deepest)) };
+        })
+        // Las de más lejos primero, así las de adelante las tapan.
+        .sort((a, b) => a.seen.y - b.seen.y)
+        .forEach(({ device, radius, seen }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, colorOfDevice(device), 0));
+      if (press && press.hold !== undefined) {
+        const { from, hold } = press;
+        const landed = taps.some((tap) => tap.gesture && tap.gesture.from.x === from.x && tap.gesture.from.y === from.y && tap.gesture.hold === hold && t >= tap.at);
+        if (landed || time > press.since + hold + PRESS_TIMEOUT) press = null;
+      }
+      if (press) {
+        const held = press.hold ?? Math.max(0, time - press.since);
+        const radius = SPHERE * tapMass(held) * scale;
+        const most = SPHERE * TAP_MASS.most * scale;
+        drawSphere({ x: press.from.x, y: press.from.y - radius * 0.8 }, radius, pressColor, press.hold === undefined && held < HOLD_FULL ? most : 0);
+      }
+      sphereAt.fill(0, drawn * 12);
+      paints.fill(0, drawn * 16);
+      spheres.attributes.aSphere!.needsUpdate = true;
+      spheres.attributes.aPaint!.needsUpdate = true;
     },
     dispose() {
+      spheres.dispose();
+      sphereMaterial.dispose();
       sheet.dispose();
       sheetMaterial.dispose();
       hiddenMaterial.dispose();
