@@ -189,6 +189,11 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
       v.hiss(start, 0.04, 'highpass', [[0, 4000]], 1, v.envelope(start, 0.12, 0.002, 0.035));
     }
   },
+  /** Ola de color en el río: un acorde suave que sube, con un soplido de agua. */
+  wave(v, when) {
+    for (const [k, note] of [0, 4, 7].entries()) v.tone('sine', when + k * 0.06, 1.2, [[0, NOTE(note - 12)], [0.8, NOTE(note)]], v.envelope(when + k * 0.06, 0.18, 0.15, 1.0));
+    v.hiss(when, 1.4, 'bandpass', [[0, 500], [1.2, 1800]], 1.5, v.envelope(when, 0.25, 0.3, 1.1));
+  },
   /** Mordisco de la serpiente: un "ñam" corto, dos golpecitos que bajan. */
   chomp(v, when) {
     v.tone('triangle', when, 0.09, [[0, 520], [0.09, 300]], v.envelope(when, 0.5, 0.004, 0.08));

@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { samplePath } from '@vitral/shared/geometry';
-import type { Content } from '@vitral/shared/protocol';
+import { TAP_LEAD_MS, type Content, type SceneTap } from '@vitral/shared/protocol';
+import type { SoundEvent } from '../audio/cues';
+import { colorFor } from '../lib/device';
 import type { Layer } from '../render/warpedRenderer';
 import { cometsAt } from './comets';
 import { seededRandom } from './random';
+import { canPulse, MAX_PULSES, originsFor, PULSE_LIFE, pulsesAt, pulseSpeed } from './riverPulses';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
 
@@ -36,9 +39,33 @@ const PATH_LOOKUP = /* glsl */ `
   }
 `;
 
+/** Olas de color que lanzan los toques: la misma cuenta que pulseGlow. Necesita uClosed declarado antes. */
+const PULSES = /* glsl */ `
+  uniform vec4 uPulses[${MAX_PULSES}];
+  uniform vec3 uPulseColors[${MAX_PULSES}];
+  uniform float uPulseSpeed;
+  uniform float uPulseWidth;
+  vec4 pulseAt(float u, float t) {
+    vec3 color = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < ${MAX_PULSES}; i++) {
+      vec4 pulse = uPulses[i];
+      float age = t - pulse.y;
+      if (pulse.z < 0.5 || age < 0.0 || age >= ${PULSE_LIFE.toFixed(1)}) continue;
+      float apart = uClosed > 0.5 ? abs(fract(u - pulse.x + 0.5) - 0.5) : abs(u - pulse.x);
+      float front = (apart - uPulseSpeed * age) / uPulseWidth;
+      float glow = exp(-front * front) * (1.0 - age / ${PULSE_LIFE.toFixed(1)});
+      color += uPulseColors[i] * glow;
+      total += glow;
+    }
+    return vec4(color, total);
+  }
+`;
+
 const particleVertex = /* glsl */ `
   ${PATH_LOOKUP}
   ${HSV}
+  ${PULSES}
   uniform float uTime;
   uniform float uWidth;
   uniform vec2 uPixels;
@@ -64,13 +91,16 @@ const particleVertex = /* glsl */ `
     // El tamaño se define en el lienzo: se proyecta un desplazamiento chico para saber cuántos píxeles ocupa acá.
     vec4 side = projectionMatrix * modelViewMatrix * vec4(p + vec2(uWidth * 0.09 * aSize, 0.0), 0.0, 1.0);
     vec2 pixels = (side.xy / side.w - clip.xy / clip.w) * 0.5 * uPixels;
-    gl_PointSize = clamp(length(pixels) * 2.0 * (1.0 - aTrail * 0.22), 1.0, 64.0);
+    vec4 pulse = pulseAt(u, uTime);
+    float lit = min(pulse.w, 1.0);
+    gl_PointSize = clamp(length(pixels) * 2.0 * (1.0 - aTrail * 0.22) * (1.0 + lit), 1.0, 96.0);
     gl_Position = clip;
 
     float ends = uClosed > 0.5 ? 1.0 : smoothstep(0.0, 0.05, u) * (1.0 - smoothstep(0.95, 1.0, u));
     float hueU = uClosed > 0.5 ? 0.5 - 0.5 * cos(u * 6.2831853) : u;
-    vColor = hsv2rgb(vec3(fract(0.52 + 0.3 * hueU + aHue), 0.7, 1.0));
-    vAlpha = ends * 0.75 * (1.0 - aTrail * 0.3);
+    vec3 calm = hsv2rgb(vec3(fract(0.52 + 0.3 * hueU + aHue), 0.7, 1.0));
+    vColor = mix(calm, pulse.xyz / max(pulse.w, 1e-4), lit);
+    vAlpha = ends * 0.75 * (1.0 - aTrail * 0.3) * (1.0 + lit);
   }
 `;
 
@@ -129,6 +159,7 @@ const bedFragment = /* glsl */ `
   uniform float uLength;
   uniform float uWidth;
   uniform float uClosed;
+  ${PULSES}
   varying float vU;
   varying float vV;
   void main() {
@@ -139,13 +170,14 @@ const bedFragment = /* glsl */ `
     float hueU = uClosed > 0.5 ? 0.5 - 0.5 * cos(vU * 6.2831853) : vU;
     vec3 color = hsv2rgb(vec3(fract(0.55 + 0.3 * hueU), 0.8, 1.0));
     float intensity = (pow(across, 2.5) * 0.22 + pow(across, 8.0) * ripples * 0.25) * ends;
-    gl_FragColor = vec4(color * intensity, 1.0);
+    vec4 pulse = pulseAt(vU, uTime);
+    gl_FragColor = vec4(color * intensity + pulse.xyz * pow(across, 1.5) * 0.6 * ends, 1.0);
   }
 `;
 
 /**
- * Río de luz: partículas que fluyen a lo largo del camino que une las pantallas. Todo es función pura del
- * tiempo y de la semilla, así que cada pantalla calcula el mismo río sin intercambiar nada más.
+ * Río de luz: partículas que fluyen a lo largo del camino que une las pantallas. Tocar tu pantalla manda una ola de tu
+ * color por el río. Todo es función pura del tiempo, la semilla y los toques, así que cada pantalla calcula el mismo río.
  */
 export function riverLayer(content: SceneContent): Layer {
   const path = samplePath(content.path.points, content.path.closed, PATH_SAMPLES);
@@ -186,6 +218,22 @@ export function riverLayer(content: SceneContent): Layer {
     uWidth: { value: width },
     uLength: { value: path.length },
     uPixels: { value: new THREE.Vector2(1, 1) },
+    uPulses: { value: Array.from({ length: MAX_PULSES }, () => new THREE.Vector4()) },
+    uPulseColors: { value: Array.from({ length: MAX_PULSES }, () => new THREE.Color()) },
+    uPulseSpeed: { value: pulseSpeed(content.scale, path.length) },
+    uPulseWidth: { value: (width * 1.2) / path.length },
+  };
+  // Sin un dueño por pantalla no se sabe de dónde sale cada ola: los toques no hacen nada.
+  const owners = content.owners?.length === content.screens?.length ? content.owners! : [];
+  const origins = originsFor(path, content.screens ?? []);
+  let taps: SceneTap[] = [];
+  const placePulses = (time: number) => {
+    const pulses = pulsesAt(time, taps, owners, origins);
+    uniforms.uPulses.value.forEach((slot, i) => {
+      const pulse = pulses[i];
+      slot.set(pulse?.origin ?? 0, pulse?.start ?? 0, pulse ? 1 : 0, 0);
+      if (pulse) uniforms.uPulseColors.value[i]!.set(colorFor(pulse.device));
+    });
   };
   const additive = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending };
   const particleMaterial = new THREE.ShaderMaterial({ uniforms, vertexShader: particleVertex, fragmentShader: particleFragment, ...additive });
@@ -280,9 +328,28 @@ export function riverLayer(content: SceneContent): Layer {
       uniforms.uTime.value = Math.max(0, time);
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
       placeComets(time);
+      placePulses(Math.max(0, time));
     },
     audio: {
       movers: (time) => cometsAt(time, cometOptions).map((comet) => ({ id: comet.id, kind: 'comet', at: pointAt(comet.u) })),
+      // Cada ola suena en la pantalla de quien tocó: su centro siempre está adentro.
+      events: (from, to) =>
+        pulsesAt(to, taps, owners, origins)
+          .filter((pulse) => pulse.start > from)
+          .map(({ start, device }): SoundEvent => {
+            const quad = content.screens![owners.indexOf(device)]!;
+            return { kind: 'wave', time: start, at: { x: quad.reduce((sum, p) => sum + p.x, 0) / 4, y: quad.reduce((sum, p) => sum + p.y, 0) / 4 } };
+          }),
+    },
+    interaction: {
+      setTaps(next) {
+        taps = next;
+      },
+      hint(device, time) {
+        if (!owners.includes(device)) return null;
+        const enabled = canPulse(device, Math.max(0, time) + TAP_LEAD_MS / 1000, taps, owners);
+        return { text: enabled ? 'Tocá tu pantalla para mandar una ola de color' : 'Esperá un poquito para la próxima ola…', color: colorFor(device), enabled };
+      },
     },
     dispose() {
       particles.dispose();

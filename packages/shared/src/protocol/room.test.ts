@@ -263,7 +263,7 @@ describe('reproducción', () => {
   });
 
   it('ignora los toques sin una escena interactiva en marcha, de quien no muestra la escena y las ráfagas', () => {
-    const otherScene = racingRoom({ ...race, id: 'river' });
+    const otherScene = racingRoom({ ...race, id: 'blackhole' });
     const paused = at(racingRoom(), juan, { type: 'pause' }, 15_000);
     const firstTap = at(racingRoom(), ana, { type: 'tap' }, 20_000);
     const burst = at(firstTap, ana, { type: 'tap' }, 20_000 + TAP_INTERVAL_MS / 2);
