@@ -20,6 +20,7 @@ export function detectMarkers(image: ArucoImage): DetectedMarker[] {
   detector ??= new AR.Detector({ dictionaryName: DICTIONARY, maxHammingDistance: MAX_HAMMING_DISTANCE });
   return detector.detect(image).map((marker) => ({
     id: marker.id,
-    corners: marker.corners.map(({ x, y }) => ({ x, y })),
+    // js-aruco2 da índices de píxel; acá las coordenadas son de borde de píxel (el (0, 0) es la esquina del primero).
+    corners: marker.corners.map(({ x, y }) => ({ x: x + 0.5, y: y + 0.5 })),
   }));
 }

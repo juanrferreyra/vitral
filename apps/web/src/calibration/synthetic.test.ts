@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fitHomography, invert, project, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 import { detectMarkers } from './detect';
+import { graySampler, refineMarker } from './refine';
 import { isBlackAt, patternLayout } from './pattern';
 import { MarkerAccumulator, solveCalibration, type ScreenTarget } from './solve';
 
@@ -97,6 +98,35 @@ describe('calibración sobre una foto sintética', () => {
     solution!.quad!.forEach((corner, i) => {
       expect(Math.hypot(corner.x - screen.quad[i]!.x, corner.y - screen.quad[i]!.y)).toBeLessThan(2.5);
     });
+  });
+
+  it('el refinamiento subpíxel lleva las esquinas casi a su lugar exacto y baja el error de cada pantalla', () => {
+    const sampler = graySampler(photo, PHOTO.width, PHOTO.height);
+    const refined = detections.map((marker) => refineMarker(marker, sampler));
+    const truthOf = (id: number) => {
+      const screen = visibleScreens.find((candidate) => targetOf(candidate).markers.some((marker) => marker.id === id))!;
+      return targetOf(screen).markers.find((marker) => marker.id === id)!.corners.map((corner) => project(truthHomography(screen), corner));
+    };
+    const offsets = (markers: typeof detections) => markers.flatMap((marker) => marker.corners.map((corner, i) => Math.hypot(corner.x - truthOf(marker.id)[i]!.x, corner.y - truthOf(marker.id)[i]!.y)));
+    const worst = (markers: typeof detections) => Math.max(...offsets(markers));
+    const mean = (markers: typeof detections) => offsets(markers).reduce((sum, offset) => sum + offset, 0) / offsets(markers).length;
+    const errorsWith = (markers: typeof detections) => solveCalibration(visibleScreens.map(targetOf), markers, PHOTO).map((solution) => solution.error!);
+
+    expect(mean(refined)).toBeLessThan(mean(detections) / 10);
+    expect(worst(refined)).toBeLessThan(0.2);
+    errorsWith(refined).forEach((error, i) => expect(error).toBeLessThan(errorsWith(detections)[i]! / 5));
+  });
+
+  it('las esquinas que da el detector, sin refinar, no quedan corridas en promedio', () => {
+    const shifts = detections.flatMap((marker) => {
+      const screen = visibleScreens.find((candidate) => targetOf(candidate).markers.some((placement) => placement.id === marker.id))!;
+      const truth = targetOf(screen).markers.find((placement) => placement.id === marker.id)!.corners.map((corner) => project(truthHomography(screen), corner));
+      return marker.corners.map((corner, i) => ({ x: corner.x - truth[i]!.x, y: corner.y - truth[i]!.y }));
+    });
+    const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+    expect(Math.abs(average(shifts.map((shift) => shift.x)))).toBeLessThan(0.2);
+    expect(Math.abs(average(shifts.map((shift) => shift.y)))).toBeLessThan(0.2);
   });
 
   it('marca como faltante una pantalla que no aparece en la foto', () => {

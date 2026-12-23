@@ -44,9 +44,10 @@ export function patternLayout(screenNumber: number, width: number, height: numbe
   const { columns, rows } = gridFor(width, height);
   const edge = (QUIET_CELLS + FRAME_CELLS) / CELLS;
   const gap = QUIET_CELLS / CELLS;
-  const size = Math.min(
-    width / (columns + 2 * edge + (columns - 1) * gap),
-    height / (rows + 2 * edge + (rows - 1) * gap),
+  // A píxel entero, igual que el borde exterior que dibuja `drawPattern`: si no, el director busca el marcador hasta medio
+  // píxel corrido de donde está.
+  const size = Math.floor(
+    Math.min(width / (columns + 2 * edge + (columns - 1) * gap), height / (rows + 2 * edge + (rows - 1) * gap)),
   );
   const gridWidth = columns * size + (columns - 1) * gap * size;
   const gridHeight = rows * size + (rows - 1) * gap * size;
@@ -57,8 +58,8 @@ export function patternLayout(screenNumber: number, width: number, height: numbe
   const placements: MarkerPlacement[] = [];
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < columns; col++) {
-      const x = left + col * size * (1 + gap);
-      const y = top + row * size * (1 + gap);
+      const x = Math.round(left + col * size * (1 + gap));
+      const y = Math.round(top + row * size * (1 + gap));
       placements.push({
         id: ids[placements.length]!,
         corners: [

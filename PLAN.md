@@ -102,7 +102,7 @@ LOBBY ──► CALIBRACIÓN ──► LISTO ──► REPRODUCIENDO
 | Build web | **Vite** | Rápido, HMR, soporta Workers y WASM |
 | UI | **Svelte 5** | Liviano; la UI es chica y lo pesado es el canvas |
 | Render | **Three.js** (WebGL2) | Proyección custom, shaders, texturas de video y partículas |
-| Detección | **js-aruco2** (MVP) → **OpenCV.js** (refinamiento) | js-aruco2 es JS puro y liviano; OpenCV aporta `cornerSubPix` y `findHomography` con RANSAC |
+| Detección | **js-aruco2** + refinamiento propio al estilo de OpenCV | js-aruco2 es JS puro y liviano; el refinamiento por contorno (como el del módulo ArUco de OpenCV) y `findHomography` con RANSAC están escritos en TS, sin los varios MB de OpenCV.js |
 | Tiempo real | **Cloudflare Worker + Durable Objects** (WebSocket Hibernation API) + mensajes validados con **zod** | Una instancia con estado por sala, HTTPS/WSS incluido, sin servidor que mantener |
 | Hosting web | **GitHub Pages** vía GitHub Actions | HTTPS gratis, deploy en cada push a `main` |
 | Videos propios | **WebRTC** (DataChannel) del director a las pantallas | Sin storage pago; el Durable Object hace de señalización |
@@ -182,7 +182,7 @@ Diccionario: **AprilTag 36h11** o **ArUco 4×4/5×5**. Menos bits significa celd
 
 1. Frame de cámara (video en vivo a ~1080p, o foto a máxima resolución con `ImageCapture.takePhoto()`).
 2. Escala de grises → detección de marcadores → `(id, 4 esquinas)`.
-3. Refinamiento subpíxel de las esquinas (OpenCV `cornerSubPix`, fase 2).
+3. Refinamiento subpíxel de las esquinas, con la foto a resolución completa: cada lado del marcador es una recta ajustada con muchos puntos de su borde y cada esquina es el cruce de dos lados (como el refinamiento por contorno de ArUco en OpenCV; `cornerSubPix` corre hacia adentro las esquinas en L).
 4. Se agrupan por dispositivo según el ID → pares `(punto en S_i, punto en C)`.
 5. `findHomography` con RANSAC → `H_i` + **error de reproyección**.
 6. Controles de calidad: el cuadrilátero proyectado debe ser convexo, de área razonable y con error < umbral.
@@ -440,7 +440,7 @@ La geometría vive en `shared` porque es pura, testeable, y la usan tanto el dir
 ### Fase 2 — Escenas procedurales
 - Análisis de layout + spline. ✅
 - Motor de escenas + Río de luz ✅, Saltarín ✅ y Gran Premio ✅.
-- Detección refinada (OpenCV.js, subpíxel, acumulación temporal).
+- Detección refinada: subpíxel por contorno con la foto a resolución completa, RANSAC y acumulación temporal. ✅
 - Audio sincronizado y "posicional": cada escena calcula sus eventos (saltos, resorte, cometas, largada, autos que pasan, llegada) y suena el dispositivo donde ocurren, con sonidos sintetizados con Web Audio. El sonido se habilita con el toque de "Estoy listo". ✅
 - Control de volumen o silencio desde el director.
 - Gran Premio como carrera de verdad: pilotos con personalidad (velocidad en recta, agarre en curva, frenada, agresividad, desgaste), trazada ideal, rebufo, ataques y defensas, errores (irse largo) y trompos con motivo visible (pisar la grava o un toque rueda con rueda, con chispas) con humo y huellas, sonido de motor de F1 con efecto Doppler, luces de freno y tabla de posiciones con vuelta más rápida en el semáforo. ✅
