@@ -440,6 +440,70 @@ describe('capa del agujero negro', () => {
       [outOfOrder, inOrder, withoutAnyTap].forEach(({ layer }) => layer.dispose());
     });
 
+    it('un planeta lejos se ve más chico que uno cerca, y los dos hunden la malla lo mismo', () => {
+      const lastDimple = ({ layer, dentCount }: ReturnType<typeof build>) =>
+        (((layer.object.children[0] as THREE.Mesh).material as THREE.ShaderMaterial).uniforms.uDents!.value as THREE.Vector4[])[dentCount() - 1]!.z;
+      const near = build();
+      const far = build();
+      near.layer.interaction!.setTaps([launch(7, 20, { x: 0.1, y: 0.415 })]);
+      far.layer.interaction!.setTaps([launch(7, 20, { x: 0.1, y: 0.305 })]);
+      near.frame(20.01);
+      far.frame(20.01);
+      const [nearRadius, farRadius] = [near.spheres()[0]![2]!, far.spheres()[0]![2]!];
+
+      expect(farRadius).toBeLessThan(nearRadius * 0.9);
+      expect(lastDimple(far)).toBeCloseTo(lastDimple(near), 9);
+      near.layer.dispose();
+      far.layer.dispose();
+    });
+
+    it('cada planeta lleva su dibujo y las masas quietas siguen lisas', () => {
+      const { layer, frame } = build();
+      const stillMass = { device: 4, at: 20, gesture: { from: { x: 0.35, y: 0.4 }, to: { x: 0.35, y: 0.4 }, hold: 1 } };
+      layer.interaction!.setTaps([stillMass, launch(7, 20)]);
+      frame(20.5);
+      const array = (layer.object.children[4] as THREE.Mesh).geometry.attributes.aLook!.array as Float32Array;
+      const patterns = [Math.floor(array[3]!), Math.floor(array[19]!)].sort();
+      layer.dispose();
+
+      expect(patterns[0]).toBe(0);
+      expect(patterns[1]).toBeGreaterThanOrEqual(1);
+    });
+
+    it('el planeta deja una estela de su color que se apaga hacia atrás', () => {
+      const { layer, frame } = build();
+      const inkOf = () => Array.from((layer.object.children[5] as THREE.Mesh).geometry.attributes.aInk!.array as Float32Array);
+      frame(20);
+      const beforeLaunch = inkOf();
+      layer.interaction!.setTaps([launch(7, 20)]);
+      for (let t = 20; t <= 22; t += 0.25) frame(t);
+      const glows = inkOf().filter((_, index) => index % 8 === 3).filter((glow) => glow > 0);
+      layer.dispose();
+
+      expect(beforeLaunch.every((value) => value === 0)).toBe(true);
+      expect(glows.length).toBeGreaterThan(8);
+      expect(glows).toEqual([...glows].sort((a, b) => b - a));
+      expect(glows.at(-1)).toBeLessThan(glows[0]! * 0.95);
+    });
+
+    it('la estela queda donde pasó el planeta aunque después se hunda la malla ahí', () => {
+      const nearTheStart = { x: 0.14, y: 0.42 };
+      const massWhereItStarted = { device: 4, at: 24, gesture: { from: nearTheStart, to: nearTheStart, hold: 1 } };
+      const untouched = build();
+      const sunkLater = build();
+      untouched.layer.interaction!.setTaps([launch(7, 20)]);
+      sunkLater.layer.interaction!.setTaps([launch(7, 20), massWhereItStarted]);
+      const oldPartOf = ({ layer }: ReturnType<typeof build>) =>
+        Array.from((layer.object.children[5] as THREE.Mesh).geometry.attributes.position!.array as Float32Array).slice(20 * 6, 48 * 6);
+      for (let t = 20; t <= 26; t += 0.25) [untouched, sunkLater].forEach(({ frame }) => frame(t));
+
+      expect(sunkLater.dentCount()).toBe(untouched.dentCount() + 1);
+      expect(new Set(oldPartOf(untouched)).size).toBeGreaterThan(40);
+      expect(oldPartOf(sunkLater)).toEqual(oldPartOf(untouched));
+      untouched.layer.dispose();
+      sunkLater.layer.dispose();
+    });
+
     it('un saltito atrás del reloj no hace rehacer un vuelo largo', () => {
       const { layer, frame, spheres } = build();
       const from = { x: 0.1, y: 0.36 };

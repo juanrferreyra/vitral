@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { TAP_WINDOWS } from '@vitral/shared/protocol';
-import { CAPTURE, fly, launchOf, MAX_LAUNCH, PLANET_LIFE, PLANET_SIZE, planetSize, slopeAt, startFlight, STEP, type Planet, type Sky } from './planets';
+import { CAPTURE, fly, launchOf, lookOf, MAX_LAUNCH, PALETTE, PATTERNS, PLANET_LIFE, PLANET_SIZE, planetSize, slopeAt, startFlight, STEP, TRAIL_EVERY, TRAIL_MARKS, type Planet, type Sky } from './planets';
 import { FADE_TIME } from './index';
 import { cameraFor, depthAt, DRAG_MIN, GROW, HOLD_FULL, lifetimeOf, settledDepth, stretchAt, TAP_MASS, tapWell, toSheet, type Dent } from './well';
 
@@ -92,6 +92,19 @@ describe('vuelo de los planetas', () => {
     expect(Math.max(...radii)).toBeLessThan(0.12);
   });
 
+  it('deja una marca de por dónde pasó cada tantos pasos, y guarda solo las últimas', () => {
+    const sky = skyWith([star]);
+    const orbiting: Planet = { device: 1, born: 0, start: { x: 0.6, y: 0.5 }, velocity: { x: 0, y: circularSpeed(sky, { x: 0.6, y: 0.5 }) }, size: 0.5 };
+    const shortFlight = fly(orbiting, sky, startFlight(orbiting, sky), 3 * TRAIL_EVERY * STEP + STEP / 2);
+    const longFlight = fly(orbiting, sky, startFlight(orbiting, sky), 2 * TRAIL_MARKS * TRAIL_EVERY * STEP);
+
+    expect(shortFlight.trail.map((mark) => mark.step)).toEqual([0, TRAIL_EVERY, 2 * TRAIL_EVERY, 3 * TRAIL_EVERY]);
+    expect(shortFlight.trail[0]).toMatchObject(orbiting.start);
+    expect(shortFlight.trail.map((mark) => mark.depth)).toEqual(shortFlight.trail.map((mark) => slopeAt([star], mark, sky.deepest).depth));
+    expect(longFlight.trail).toHaveLength(TRAIL_MARKS);
+    expect(longFlight.trail.at(-1)!.step).toBe(longFlight.step - (longFlight.step % TRAIL_EVERY));
+  });
+
   it('un planeta que va derecho al fondo del pozo se lo traga', () => {
     const sky = skyWith([star]);
     const planet = planetAt({ x: 0.6, y: 0.4 }, { x: -0.02, y: 0 });
@@ -177,5 +190,21 @@ describe('lanzamiento', () => {
 
     expect(depth).toBeGreaterThan(0);
     expect(planet.start).not.toEqual(under);
+  });
+});
+
+describe('aspecto de un planeta', () => {
+  const touchedPoints = Array.from({ length: 60 }, (_, index) => ({ x: 0.05 + index * 0.0137, y: 0.3 + (index % 7) * 0.0171 }));
+
+  it('sale de dónde se apoyó el dedo: el mismo punto da siempre el mismo planeta', () => {
+    expect(lookOf({ x: 0.1, y: 0.37 })).toEqual(lookOf({ x: 0.1, y: 0.37 }));
+  });
+
+  it('puntos distintos dan planetas de todos los colores y dibujos', () => {
+    const looks = touchedPoints.map(lookOf);
+
+    expect(new Set(looks.map((look) => look.base)).size).toBe(PALETTE.length);
+    expect(new Set(looks.map((look) => look.pattern))).toEqual(new Set(Array.from({ length: PATTERNS }, (_, index) => index + 1)));
+    expect(looks.every((look) => look.tilt >= 0 && look.tilt < 1)).toBe(true);
   });
 });

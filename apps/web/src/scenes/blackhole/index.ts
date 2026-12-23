@@ -3,7 +3,7 @@ import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_TAPS_PER_DEVICE, TAP_INTERVAL_MS, TAP_LEAD_MS, type Content, type SceneTap } from '@vitral/shared/protocol';
 import { colorFor } from '../../lib/device';
 import type { Layer, Press } from '../../render/warpedRenderer';
-import { fly, launchOf, PLANET_LIFE, PLANET_SIZE, planetSize, PULL, slopeAt, startFlight, STEP, type Flight, type Planet, type Sky } from './planets';
+import { fly, launchOf, lookOf, PLANET_LIFE, PLANET_SIZE, planetSize, PULL, slopeAt, startFlight, STEP, TRAIL_MARKS, type Flight, type Planet, type Sky } from './planets';
 import {
   autoWells,
   cameraFor,
@@ -98,7 +98,11 @@ const ESCAPE_ROOM = 4;
 const SWALLOW_TIME = 0.6;
 export const FADE_TIME = 1;
 /** Hoyito que hace un planeta en la malla, por unidad de tamaño (solo se ve: no atrae a nadie). */
-const DIMPLE = { depth: 0.3, core: 0.18, reach: 0.6 };
+const DIMPLE = { depth: 0.25, core: 0.4, reach: 1.3 };
+/** La estela de un planeta: cuánto tarda en apagarse (s), su ancho en radios del planeta y cuánto brilla recién hecha. */
+const TRAIL_TIME = 8;
+const TRAIL_WIDTH = 0.07;
+const TRAIL_GLOW = 0.5;
 /** Puntos de la flecha que marca hacia dónde sale el planeta mientras se mantiene apretado. */
 const ARROW_DOTS = 10;
 /**
@@ -288,21 +292,47 @@ const pointFragment = /* glsl */ `
   }
 `;
 
+const trailVertex = /* glsl */ `
+  // De qué lado de la estela cae el vértice (-1 o 1) y su color, ya apagado por lo vieja que es esa parte.
+  attribute float aEdge;
+  attribute vec4 aInk;
+  varying float vEdge;
+  varying vec4 vInk;
+  void main() {
+    vEdge = aEdge;
+    vInk = aInk;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const trailFragment = /* glsl */ `
+  varying float vEdge;
+  varying vec4 vInk;
+  void main() {
+    float soft = 1.0 - smoothstep(0.15, 1.0, abs(vEdge));
+    gl_FragColor = vec4(vInk.rgb * vInk.a * soft, 1.0);
+  }
+`;
+
 const sphereVertex = /* glsl */ `
   attribute vec2 aCorner;
   // Centro y radio de la esfera; color y radio del anillo que marca hasta dónde puede crecer (0 si no hay).
   attribute vec3 aSphere;
   attribute vec4 aPaint;
+  // Segundo color y dibujo de un planeta: la parte entera dice cuál (0, liso) y la fracción, cuánto está inclinado.
+  attribute vec4 aLook;
   varying vec2 vLocal;
   varying float vRadius;
   varying vec3 vColor;
   varying float vRing;
+  varying vec4 vLook;
   void main() {
     float extent = max(aSphere.z, aPaint.w) * 1.15;
     vLocal = aCorner * extent;
     vRadius = aSphere.z;
     vColor = aPaint.rgb;
     vRing = aPaint.w;
+    vLook = aLook;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(aSphere.xy + vLocal, 0.0, 1.0);
   }
 `;
@@ -312,6 +342,7 @@ const sphereFragment = /* glsl */ `
   varying float vRadius;
   varying vec3 vColor;
   varying float vRing;
+  varying vec4 vLook;
   void main() {
     float r = length(vLocal);
     float edge = fwidth(r);
@@ -327,7 +358,20 @@ const sphereFragment = /* glsl */ `
       vec3 light = normalize(vec3(-0.45, -0.6, 0.66));
       float lit = max(dot(normal, light), 0.0);
       float shine = pow(max(dot(reflect(-light, normal), vec3(0.0, 0.0, 1.0)), 0.0), 24.0);
-      vec3 body = vColor * (0.16 + 0.84 * lit) + vec3(shine * 0.6);
+      vec3 paint = vColor;
+      float pattern = floor(vLook.w);
+      if (pattern > 0.5) {
+        // La superficie, inclinada: de arriba abajo del planeta y a lo ancho, estirado hacia los bordes como en una bola.
+        float tilt = (fract(vLook.w) - 0.5) * 1.6;
+        vec2 turned = vec2(facing.x * cos(tilt) - facing.y * sin(tilt), facing.x * sin(tilt) + facing.y * cos(tilt));
+        float across = asin(clamp(turned.x / max(sqrt(max(1.0 - turned.y * turned.y, 0.0)), 1e-3), -1.0, 1.0));
+        float marks;
+        if (pattern < 1.5) marks = smoothstep(-0.25, 0.25, sin(turned.y * 9.0 + sin(turned.y * 23.0) * 0.6));
+        else if (pattern < 2.5) marks = smoothstep(0.35, 0.6, sin(across * 3.1 + 1.0) * sin(turned.y * 4.3 + across) * 0.5 + 0.5);
+        else marks = smoothstep(-0.2, 0.2, sin(turned.y * 6.0 + sin(across * 2.5) * 1.6));
+        paint = mix(vColor, vLook.rgb, marks);
+      }
+      vec3 body = paint * (0.16 + 0.84 * lit) + vec3(shine * 0.6);
       float alpha = 1.0 - smoothstep(vRadius - edge, vRadius, r);
       color = vec4(body * alpha, alpha) + color * (1.0 - alpha);
     }
@@ -357,7 +401,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   let taps: SceneTap[] = [];
   let tapped: { device: number; well: Well }[] = [];
   let press: Press | null = null;
-  let launched: { key: string; planet: Planet; unit: number }[] = [];
+  let launched: { key: string; planet: Planet; skin: Skin }[] = [];
   const flights = new Map<string, Flight>();
   let seenTaps = new Set<string>();
   let zoom = NO_ZOOM;
@@ -398,6 +442,11 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     },
     pull: PULL * scale,
   };
+  /**
+   * Cuánto mide en el lienzo, visto en `seen`, un largo de la malla igual a una pantalla típica: un planeta es del
+   * mismo tamaño en toda la malla, así que se ve más chico cuanto más cerca del horizonte anda.
+   */
+  const seenSize = (seen: Vec2) => (toSheet(camera, seen, 0) ? unit / stretchAt(camera, seen) : 0);
   /** Planetas en vuelo en `t`: de cada pantalla los más nuevos, sin mirar la física, así es igual en todas. */
   const flyingAt = (t: number) => {
     const perScreen = new Map<number, number>();
@@ -496,6 +545,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const corners = new Float32Array(SPHERES * 8);
   const sphereAt = new Float32Array(SPHERES * 12);
   const paints = new Float32Array(SPHERES * 16);
+  const looks = new Float32Array(SPHERES * 16);
   const indices: number[] = [];
   for (let i = 0; i < SPHERES; i++) {
     corners.set([-1, -1, 1, -1, 1, 1, -1, 1], i * 8);
@@ -505,6 +555,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   spheres.setAttribute('aCorner', new THREE.BufferAttribute(corners, 2));
   spheres.setAttribute('aSphere', new THREE.BufferAttribute(sphereAt, 3));
   spheres.setAttribute('aPaint', new THREE.BufferAttribute(paints, 4));
+  spheres.setAttribute('aLook', new THREE.BufferAttribute(looks, 4));
   spheres.setIndex(indices);
   const sphereMaterial = new THREE.ShaderMaterial({
     vertexShader: sphereVertex,
@@ -519,18 +570,57 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     side: THREE.DoubleSide,
   });
   const balls = new THREE.Mesh(spheres, sphereMaterial);
+
+  // Las estelas: una cinta por planeta, acostada sobre la malla, que se apaga hacia atrás.
+  const RIBBON = TRAIL_MARKS + 1;
+  const trails = new THREE.BufferGeometry();
+  const trailAt = new Float32Array(MAX_PLANETS * RIBBON * 6);
+  const trailInk = new Float32Array(MAX_PLANETS * RIBBON * 8);
+  const trailEdge = new Float32Array(MAX_PLANETS * RIBBON * 2);
+  const trailIndex: number[] = [];
+  for (let slot = 0; slot < MAX_PLANETS; slot++) {
+    for (let k = 0; k < RIBBON; k++) {
+      const v = (slot * RIBBON + k) * 2;
+      trailEdge.set([-1, 1], v);
+      if (k + 1 < RIBBON) trailIndex.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+    }
+  }
+  trails.setAttribute('position', new THREE.BufferAttribute(trailAt, 3));
+  trails.setAttribute('aInk', new THREE.BufferAttribute(trailInk, 4));
+  trails.setAttribute('aEdge', new THREE.BufferAttribute(trailEdge, 1));
+  trails.setIndex(trailIndex);
+  const trailMaterial = new THREE.ShaderMaterial({
+    vertexShader: trailVertex,
+    fragmentShader: trailFragment,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const wakeSeen = new Float32Array(RIBBON * 3);
+  /** Si un punto de la malla queda delante del ojo: uno que pasó por detrás no se puede llevar al lienzo. */
+  const inFront = (p: Vec2, depth: number) => camera.distance + p.y * camera.sin + depth * camera.cos > 0.05 * camera.distance;
+  const wakes = new THREE.Mesh(trails, trailMaterial);
+  wakes.frustumCulled = false;
   const paintOf = new Map<number, THREE.Color>();
   const colorOfDevice = (device: number) => {
     let found = paintOf.get(device);
     if (!found) paintOf.set(device, (found = new THREE.Color(colorFor(device))));
     return found;
   };
+  type Skin = { base: THREE.Color; accent: THREE.Color; mark: number };
+  const skinOf = (from: Vec2): Skin => {
+    const look = lookOf(from);
+    return { base: new THREE.Color(look.base), accent: new THREE.Color(look.accent), mark: look.pattern + look.tilt + 0.5 / 1024 };
+  };
   let drawn = 0;
-  const drawSphere = (center: { x: number; y: number }, radius: number, color: THREE.Color, ring: number) => {
+  const drawSphere = (center: { x: number; y: number }, radius: number, color: THREE.Color, ring: number, skin?: Skin) => {
     if (drawn >= SPHERES) return;
     for (let k = 0; k < 4; k++) {
       sphereAt.set([center.x, center.y, radius], (drawn * 4 + k) * 3);
       paints.set([color.r, color.g, color.b, ring], (drawn * 4 + k) * 4);
+      looks.set(skin ? [skin.accent.r, skin.accent.g, skin.accent.b, skin.mark] : [0, 0, 0, 0], (drawn * 4 + k) * 4);
     }
     drawn++;
   };
@@ -543,8 +633,9 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   hidden.renderOrder = 1;
   throat.renderOrder = 2;
   matter.renderOrder = 3;
-  balls.renderOrder = 4;
-  root.add(plane, hidden, throat, matter, balls);
+  wakes.renderOrder = 4;
+  balls.renderOrder = 5;
+  root.add(plane, hidden, throat, matter, balls, wakes);
 
   /** Arma la malla para lo que ve la pantalla, llevado a la escena sin el encuadre. */
   function fitView(view: Vec2[], dragging = false): void {
@@ -600,7 +691,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           .filter((tap) => owners.includes(tap.device))
           .flatMap((tap) => {
             const planet = launchOf(tap, scale, camera, sky);
-            return planet ? [{ key: `${tap.device}:${tap.at}`, planet, unit: scale * stretchAt(camera, tap.gesture!.from) }] : [];
+            return planet ? [{ key: `${tap.device}:${tap.at}`, planet, skin: skinOf(tap.gesture!.from) }] : [];
           });
         for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
       },
@@ -652,7 +743,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       // Cada planeta sigue su vuelo hasta ahora; uno que todavía no se puso al día no se muestra.
       let budget = CATCH_UP;
       const started = performance.now();
-      const planets = flyingAt(t).flatMap(({ key, planet, unit: planetUnit }) => {
+      const wakesNow: { planet: Planet; skin: Skin; flight: Flight }[] = [];
+      const planets = flyingAt(t).flatMap(({ key, planet, skin }) => {
         let flight = flights.get(key);
         if (!flight || planet.born + flight.step * STEP > t + REWIND) flights.set(key, (flight = startFlight(planet, sky)));
         const before = flight.step;
@@ -660,15 +752,17 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         budget = performance.now() - started > FRAME_BUDGET_MS ? 0 : budget - (flight.step - before);
         const behind = !flight.end && planet.born + (flight.step + 2) * STEP <= t && flight.step * STEP < PLANET_LIFE;
         if (behind) return [];
+        wakesNow.push({ planet, skin, flight });
+        if (!inFront(flight.end?.at ?? flight.at, 0)) return [];
         const since = flight.end ? t - (planet.born + flight.end.step * STEP) : 0;
         const vanish = flight.end?.kind === 'escaped' ? 0 : flight.end?.kind === 'swallowed' ? SWALLOW_TIME : FADE_TIME;
         if (flight.end && since >= vanish) return [];
         const left = flight.end ? 1 - since / vanish : 1;
-        return [{ planet, at: flight.end?.at ?? flight.at, unit: planetUnit, left, swallowed: flight.end?.kind === 'swallowed' }];
+        return [{ planet, skin, at: flight.end?.at ?? flight.at, left, swallowed: flight.end?.kind === 'swallowed' }];
       });
       // Los hoyitos de los planetas solo se ven: van después de los pozos que los atraen, si queda lugar.
-      const dimples = planets.slice(0, MAX_DENTS - alive.length).map(({ planet, at, unit: planetUnit, left }) => {
-        const size = planet.size * planetUnit * left;
+      const dimples = planets.slice(0, MAX_DENTS - alive.length).map(({ planet, at, left }) => {
+        const size = planet.size * unit * left;
         return { center: at, depth: DIMPLE.depth * size, core: DIMPLE.core * size, reach: DIMPLE.reach * size };
       });
       dimples.forEach((dent, k) => {
@@ -708,18 +802,19 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           const mass = t - well.born < GROW ? well.mass : massAt(well, t);
           // Se queda donde estaba el dedo mientras la malla se hunde debajo, y después baja con lo que la hundan otras.
           const sunk = Math.max(depthAt(dents, well.center), well.profile.depth * well.mass * well.unit);
-          return { device, radius: SPHERE * mass * scale, ring: 0, seen: toWall(camera, well.center, settledDepth(sunk, deepest)) };
+          return { color: colorOfDevice(device), skin: undefined as Skin | undefined, radius: SPHERE * mass * scale, ring: 0, seen: toWall(camera, well.center, settledDepth(sunk, deepest)) };
         })
         .concat(
-          planets.map(({ planet, at, left, swallowed }) => {
-            const radius = PLANET_SPHERE * planet.size * scale;
+          planets.map(({ planet, skin, at, left, swallowed }) => {
+            const seen = toWall(camera, at, slopeAt(dents, at, deepest).depth);
+            const radius = PLANET_SPHERE * planet.size * seenSize(seen);
             // Al tragárselo se achica y larga un anillo que se abre.
-            return { device: planet.device, radius: radius * left, ring: swallowed ? radius * (1 + 2.5 * (1 - left)) : 0, seen: toWall(camera, at, slopeAt(dents, at, deepest).depth) };
+            return { color: skin.base, skin: skin as Skin | undefined, radius: radius * left, ring: swallowed ? radius * (1 + 2.5 * (1 - left)) : 0, seen };
           }),
         )
         // Las de más lejos primero, así las de adelante las tapan.
         .sort((a, b) => a.seen.y - b.seen.y)
-        .forEach(({ device, radius, ring, seen }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, colorOfDevice(device), ring));
+        .forEach(({ color, skin, radius, ring, seen }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, color, ring, skin));
       if (press && press.hold !== undefined) {
         const { from, hold } = press;
         const landed = taps.some((tap) => tap.gesture && tap.gesture.from.x === from.x && tap.gesture.from.y === from.y && tap.gesture.hold === hold && t >= tap.at);
@@ -731,25 +826,82 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         const { from, to } = press;
         if (isLaunch({ from, to, hold: held }, scale)) {
           // Un planeta: la esfera crece donde se apoyó el dedo y una flecha de puntos marca hacia dónde va a salir.
-          const radius = PLANET_SPHERE * planetSize(held) * scale;
+          const radius = PLANET_SPHERE * planetSize(held) * seenSize(from);
+          const skin = skinOf(from);
           for (let k = 1; k <= ARROW_DOTS; k++) {
             const u = k / ARROW_DOTS;
             drawSphere({ x: from.x + (to.x - from.x) * u, y: from.y + (to.y - from.y) * u }, PLANET_SPHERE * scale * (k === ARROW_DOTS ? 0.2 : 0.1), pressColor, 0);
           }
-          drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, pressColor, growing ? PLANET_SPHERE * PLANET_SIZE.most * scale : 0);
+          drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, skin.base, growing ? PLANET_SPHERE * PLANET_SIZE.most * seenSize(from) : 0, skin);
         } else {
           const radius = SPHERE * tapMass(held) * scale;
           drawSphere({ x: from.x, y: from.y - radius * 0.8 }, radius, pressColor, growing ? SPHERE * TAP_MASS.most * scale : 0);
         }
       }
+      // Cada parte de la estela se apaga con el tiempo que pasó desde que el planeta estuvo ahí.
+      trailInk.fill(0);
+      wakesNow.forEach(({ planet, skin, flight }, slot) => {
+        // Toda la estela, la punta también, queda a la altura que tenía la malla cuando pasó el planeta, sin su hoyito:
+        // así no se mueve con la malla ni hace un escalón al llegar al planeta.
+        const head = flight.end ? { ...flight.end.at, step: flight.end.step, depth: flight.end.depth } : { ...flight.at, step: flight.step, depth: flight.depth };
+        // Cuando al planeta se le acaba el tiempo, la estela se va con él en vez de cortarse.
+        const closing = Math.min(Math.max((planet.born + PLANET_LIFE + FADE_TIME - t) / FADE_TIME, 0), 1);
+        // De la punta hacia atrás, hasta donde se apagó o pasó por detrás del ojo, donde ya no se puede dibujar.
+        let count = 0;
+        for (let k = flight.trail.length; k >= 0 && count < RIBBON; k--) {
+          const mark = k === flight.trail.length ? head : flight.trail[k]!;
+          if (k < flight.trail.length && mark.step >= head.step) continue;
+          const age = t - (planet.born + mark.step * STEP);
+          if (age >= TRAIL_TIME || !inFront(mark, mark.depth)) break;
+          const seen = toWall(camera, mark, mark.depth);
+          wakeSeen[count * 3] = seen.x;
+          wakeSeen[count * 3 + 1] = seen.y;
+          wakeSeen[count * 3 + 2] = TRAIL_GLOW * closing * Math.max(1 - Math.max(age, 0) / TRAIL_TIME, 0);
+          count++;
+        }
+        for (let k = 0; k < RIBBON; k++) {
+          const v = (slot * RIBBON + k) * 2;
+          // Lo que sobra de la cinta se junta en la cola, sin color.
+          const own = Math.min(k, count - 1);
+          if (own < 0) {
+            trailAt.fill(0, v * 3, v * 3 + 6);
+            continue;
+          }
+          const [x, y] = [wakeSeen[own * 3]!, wakeSeen[own * 3 + 1]!];
+          const [before, after] = [Math.max(own - 1, 0), Math.min(own + 1, count - 1)];
+          const [dx, dy] = [wakeSeen[after * 3]! - wakeSeen[before * 3]!, wakeSeen[after * 3 + 1]! - wakeSeen[before * 3 + 1]!];
+          const long = Math.sqrt(dx * dx + dy * dy) || 1;
+          const half = k < count ? TRAIL_WIDTH * planet.size * seenSize({ x, y }) : 0;
+          const [nx, ny] = [(-dy / long) * half, (dx / long) * half];
+          trailAt[v * 3] = x - nx;
+          trailAt[v * 3 + 1] = y - ny;
+          trailAt[v * 3 + 3] = x + nx;
+          trailAt[v * 3 + 4] = y + ny;
+          if (k >= count) continue;
+          const glow = wakeSeen[own * 3 + 2]!;
+          for (const side of [0, 4]) {
+            trailInk[v * 4 + side] = skin.base.r;
+            trailInk[v * 4 + side + 1] = skin.base.g;
+            trailInk[v * 4 + side + 2] = skin.base.b;
+            trailInk[v * 4 + side + 3] = glow;
+          }
+        }
+      });
+      trails.setDrawRange(0, wakesNow.length * TRAIL_MARKS * 6);
+      trails.attributes.position!.needsUpdate = true;
+      trails.attributes.aInk!.needsUpdate = true;
       sphereAt.fill(0, drawn * 12);
       paints.fill(0, drawn * 16);
+      looks.fill(0, drawn * 16);
+      spheres.attributes.aLook!.needsUpdate = true;
       spheres.attributes.aSphere!.needsUpdate = true;
       spheres.attributes.aPaint!.needsUpdate = true;
     },
     dispose() {
       clearTimeout(settle);
       spheres.dispose();
+      trails.dispose();
+      trailMaterial.dispose();
       sphereMaterial.dispose();
       sheet.dispose();
       sheetMaterial.dispose();

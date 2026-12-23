@@ -19,6 +19,9 @@ export const AIM_TIME = 1.2;
 const AIM_PROBE = 0.1;
 /** Lo más rápido que puede salir un planeta, en pantallas típicas (vistas sobre la malla) por segundo. */
 export const MAX_LAUNCH = 1.5;
+/** La estela: cada cuántos pasos deja una marca y cuántas guarda (unos 8 s de recorrido). */
+export const TRAIL_EVERY = 15;
+export const TRAIL_MARKS = 64;
 /** Tamaño del planeta (en las mismas unidades que la masa de un toque): crece mientras se mantiene apretado. */
 export const PLANET_SIZE = { least: 0.3, most: 0.7 };
 /** Cuánto acelera la pendiente de la malla, relativo a la escala por segundo al cuadrado. */
@@ -43,7 +46,19 @@ export interface Flight {
   at: Vec2;
   velocity: Vec2;
   pull: Vec2;
-  end: { kind: Ending; step: number; at: Vec2 } | null;
+  /** Lo hundida que está la malla donde va, sin contar su propio hoyito. */
+  depth: number;
+  /**
+   * Por dónde pasó: una marca cada TRAIL_EVERY pasos, las últimas TRAIL_MARKS, cada una con lo hundida que estaba la
+   * malla ahí en ese momento. La estela queda donde pasó el planeta aunque después la malla cambie.
+   */
+  trail: Mark[];
+  end: { kind: Ending; step: number; at: Vec2; depth: number } | null;
+}
+
+export interface Mark extends Vec2 {
+  step: number;
+  depth: number;
 }
 
 /** Parte de la malla de donde un planeta todavía puede volver; si sale, escapó. */
@@ -132,7 +147,7 @@ export function slopeAt(dents: Dent[], p: Vec2, deepest: number): { depth: numbe
 
 export function startFlight(planet: Planet, sky: Sky): Flight {
   const slope = slopeAt(sky.dentsAt(planet.born), planet.start, sky.deepest);
-  return { step: 0, at: { ...planet.start }, velocity: { ...planet.velocity }, pull: { x: slope.x, y: slope.y }, end: null };
+  return { step: 0, at: { ...planet.start }, velocity: { ...planet.velocity }, pull: { x: slope.x, y: slope.y }, depth: slope.depth, trail: [{ ...planet.start, step: 0, depth: slope.depth }], end: null };
 }
 
 /**
@@ -151,7 +166,12 @@ export function fly(planet: Planet, sky: Sky, flight: Flight, until: number, mos
     flight.step = step;
     flight.at = at;
     flight.pull = { x: slope.x, y: slope.y };
+    flight.depth = slope.depth;
     flight.velocity = { x: half.x + slope.x * kick, y: half.y + slope.y * kick };
+    if (step % TRAIL_EVERY === 0) {
+      flight.trail.push({ x: at.x, y: at.y, step, depth: slope.depth });
+      if (flight.trail.length > TRAIL_MARKS) flight.trail.shift();
+    }
     const swallowed = dents.some((dent) => {
       const [dx, dy] = [at.x - dent.center.x, at.y - dent.center.y];
       return dx * dx + dy * dy < CAPTURE * CAPTURE * dent.core * dent.core;
@@ -159,7 +179,35 @@ export function fly(planet: Planet, sky: Sky, flight: Flight, until: number, mos
     const { left, right, near, far } = sky.bounds;
     const escaped = !(at.x >= left && at.x <= right && at.y >= near && at.y <= far);
     const kind: Ending | null = swallowed ? 'swallowed' : escaped ? 'escaped' : step >= Math.round(PLANET_LIFE / STEP) ? 'faded' : null;
-    if (kind) flight.end = { kind, step, at };
+    if (kind) flight.end = { kind, step, at, depth: slope.depth };
   }
   return flight;
+}
+
+/** Colores de un planeta (el de fondo y el de sus manchas) y dibujos posibles: franjas, manchas o remolinos. */
+export const PALETTE: readonly (readonly [string, string])[] = [
+  ['#e8a55a', '#9c5a2a'],
+  ['#6fb7e8', '#e8f4ff'],
+  ['#d0604a', '#6e2a20'],
+  ['#7fcf8a', '#2f7d5a'],
+  ['#b48be8', '#573a96'],
+  ['#ecd27a', '#a8843a'],
+  ['#58d6c9', '#1d6f7a'],
+  ['#f08fb5', '#94395f'],
+];
+export const PATTERNS = 3;
+export type Look = { base: string; accent: string; pattern: number; tilt: number };
+
+/**
+ * Cómo se ve un planeta. Sale de dónde se apoyó el dedo, que se sabe desde antes de soltarlo y llega igual a todas
+ * las pantallas: así el que crece bajo el dedo ya es el que va a salir, y todas lo dibujan igual.
+ */
+export function lookOf(from: Vec2): Look {
+  const words = new Uint32Array(new Float64Array([from.x, from.y]).buffer);
+  let hash = 0x811c9dc5;
+  for (const word of words) hash = Math.imul(hash ^ word, 0x01000193);
+  hash = Math.imul(hash ^ (hash >>> 15), 0x2c1b3c6d);
+  hash = (hash ^ (hash >>> 12)) >>> 0;
+  const [base, accent] = PALETTE[hash % PALETTE.length]!;
+  return { base, accent, pattern: 1 + ((hash >>> 8) % PATTERNS), tilt: ((hash >>> 16) % 1024) / 1024 };
 }
