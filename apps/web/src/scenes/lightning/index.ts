@@ -60,7 +60,8 @@ const skyFragment = /* glsl */ `
     vec2 r = vec2(p.x + p.y * 0.22, p.y) * grain;
     float column = floor(r.x);
     // Velocidades enteras: con uRain (el segundo en curso) la gota queda igual que con el reloj entero, sin perder precisión.
-    float drop = fract(r.y + uRain * (speed + floor(3.0 * hash(vec2(column, 1.0)))) + hash(vec2(column, 2.0)));
+    // El tiempo se resta: el lienzo tiene la y hacia abajo, y sumándolo la gota subiría.
+    float drop = fract(r.y - uRain * (speed + floor(3.0 * hash(vec2(column, 1.0)))) + hash(vec2(column, 2.0)));
     // No todas las columnas llevan gota, y cada una está corrida de su columna: si no, se ve una reja.
     float shift = (hash(vec2(column, 3.0)) - 0.5) * 0.7;
     float across = abs(fract(r.x) - 0.5 - shift) / max(fwidth(r.x), 1e-4);
