@@ -1,4 +1,4 @@
-import type { Vec2 } from '@vitral/shared/geometry';
+import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import { MAX_TAPS_PER_DEVICE, TAP_INTERVAL_MS, type SceneTap } from '@vitral/shared/protocol';
 import { seededRandom } from '../random';
 
@@ -138,7 +138,7 @@ interface Outing {
 
 /**
  * Serpiente: recorre las pantallas de fruta en fruta, siempre a la misma velocidad, así que tarda en llegar a cada una
- * lo que haya de camino. Cuando alguien toca su pantalla le pone una fruta: la serpiente deja lo que estaba haciendo y
+ * lo que haya de camino. Cuando alguien toca su pantalla le pone una fruta ahí: la serpiente deja lo que estaba haciendo y
  * va derecho a buscarla (y a las que le pongan mientras tanto, en orden); después sigue con las frutas de su recorrido,
  * atrasada lo que le llevó el paseo.
  *
@@ -264,7 +264,10 @@ export function buildRoute({ screens, seed, owners, scale }: RouteOptions, close
     };
     for (const tap of sorted) {
       const random = seededRandom(mix(seed ^ 0x51ed270b, Math.round(tap.at * 1000) * 64 + tap.device));
-      const spot = pointIn(screens[owners.indexOf(tap.device)]!, random);
+      const own = screens[owners.indexOf(tap.device)]!;
+      // La fruta va donde se tocó; si el toque no dice dónde, o dice un lugar fuera de su pantalla, en cualquier punto de ella.
+      const touched = tap.gesture?.from;
+      const spot = touched && insideQuad(own, touched) ? { x: touched.x, y: touched.y } : pointIn(own, random);
       let from: Moment;
       let [wandered, after]: [Segment[], number] = [[], next];
       if (!last) {

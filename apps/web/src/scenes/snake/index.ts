@@ -141,6 +141,7 @@ export function snakeLayer(content: SceneContent): Layer | null {
     animated: true,
     background: '#1d160d',
     interaction: {
+      aims: true,
       setTaps(next) {
         taps = next;
       },

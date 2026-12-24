@@ -128,6 +128,19 @@ describe('serpiente', () => {
     expect(route.eatenBetween(TURN, 2 * TURN, taps)).toEqual(route.eatenBetween(TURN, 2 * TURN, []));
   });
 
+  it('la fruta aparece donde se tocó; si el toque no dice dónde o cae fuera de la pantalla de quien tocó, en algún punto de ella', () => {
+    const route = buildRoute(options);
+    const touched = { x: 0.97, y: 0.33 };
+    const onOwnScreen = { device: 13, at: 5, gesture: { from: touched, to: touched, hold: 0 } };
+    const onSomeoneElses = { device: 10, at: 5, gesture: { from: touched, to: touched, hold: 0 } };
+    const placedAt = (tap: SceneTap) => route.fruitsAt(tap.at, [tap]).find((fruit) => fruit.device === tap.device)!.at;
+
+    expect(placedAt(onOwnScreen)).toEqual(touched);
+    expect(insideQuad(row[0]!, placedAt(onSomeoneElses))).toBe(true);
+    expect(insideQuad(row[3]!, placedAt({ device: 13, at: 5 }))).toBe(true);
+    expect(placedAt({ device: 13, at: 5 })).not.toEqual(touched);
+  });
+
   it('las frutas que le ponen mientras va a buscar otra las come en orden, hasta un tope de pendientes', () => {
     const route = buildRoute(options);
     const burst: SceneTap[] = [10, 11, 12, 13, 10].map((device, k) => ({ device, at: 4 + k * 0.1 + (k === 4 ? 1 : 0) }));

@@ -20,12 +20,14 @@ describe('capa de la serpiente', () => {
   it('invita a tocar solo a los dueños de las pantallas, y avisa cuando la serpiente no puede con otra fruta', () => {
     const layer = sceneLayer(sceneContent('snake', row, 42, ownerOfEachQuad))!;
     layer.interaction!.setTaps([{ device: 1, at: 5 }]);
+    const usesWhereItWasTouched = layer.interaction!.aims;
     const stranger = layer.interaction!.hint(9, 4.5);
     const whileFree = layer.interaction!.hint(4, 4.7);
     const rightAfterOwnTap = layer.interaction!.hint(1, 4.7);
     const endOfTurn = layer.interaction!.hint(4, TURN - 0.8);
     layer.dispose();
 
+    expect(usesWhereItWasTouched).toBe(true);
     expect(stranger).toBeNull();
     expect(whileFree).toMatchObject({ enabled: true });
     expect(rightAfterOwnTap).toMatchObject({ enabled: false });
