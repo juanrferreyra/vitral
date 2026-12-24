@@ -1,11 +1,10 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { project, rotateScreen, toMat3, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
-  import { CANVAS_LIMIT, contentKey, MAX_HOLD, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
+  import { polygonArea, project, rotateScreen, screenQuad, toMat3, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+  import { CANVAS_LIMIT, contentKey, MAX_HOLD, placeable, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
   import { SoundDirector } from '../audio/cues';
   import { playCues, playLoops, unlockAudio } from '../audio/synth';
   import { videoSrc } from '../content/catalog';
-  import { colorFor } from '../lib/device';
   import { rememberMotion, rememberedMotion } from '../motion/memory';
   import { listenMotion, motionNeedsPermission, requestMotionPermission } from '../motion/sensors';
   import { MotionTracker, type MotionState } from '../motion/tracker';
@@ -13,10 +12,12 @@
   import { imageLayer, videoLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
   import { WarpedRenderer, type Layer, type Press, type TapHint } from '../render/warpedRenderer';
+  import { calibratedQuads, dragView, overviewHomography } from '../director/framing';
   import { sceneLayer } from '../scenes';
   import type { RoomClient } from '../net/roomClient.svelte';
 
-  let { client }: { client: RoomClient } = $props();
+  /** `onDirect`: en el teléfono de quien dirige, vuelve a los controles. */
+  let { client, onDirect }: { client: RoomClient; onDirect?: () => void } = $props();
 
   let canvas: HTMLCanvasElement;
   let renderer: WarpedRenderer | undefined = $state();
@@ -27,7 +28,6 @@
 
   const me = $derived(client.me!);
   const room = $derived(client.room!);
-  const director = $derived(room.devices.find((d) => d.id === room.directorId));
   // Cada mensaje de la sala trae objetos nuevos: con claves de texto, los efectos solo corren si cambian los valores.
   const homographyKey = $derived(me.calibration?.homography ? JSON.stringify(me.calibration.homography) : '');
   const framingKey = $derived(room.framing ? JSON.stringify(room.framing) : '');
@@ -62,7 +62,22 @@
   let hint = $state<TapHint | null>(null);
   let tapFlash = $state(0);
   let flashing = $state(false);
-  const hintShown = $derived(!!homography && !moved && !failed && !blocked && !sensorsSilent);
+  /**
+   * Ubicarse a mano: mientras `placing`, los dedos mueven lo que ve esta pantalla (`draft`) y la escena no recibe
+   * toques. Al confirmar se manda a la sala; el borrador se sigue mostrando hasta que vuelve confirmado.
+   */
+  let placing = $state(false);
+  let draft = $state<Mat3 | null>(null);
+  const fingers = new Map<number, Vec2>();
+  const overview = $derived(me.calibration?.status === 'overview');
+  // Que la hayan movido no frena nada: el juego sigue y se ofrece acomodarla.
+  const hintShown = $derived(!!homography && !placing && !overview && !failed && !blocked && !sensorsSilent);
+  const calibrationKey = $derived(JSON.stringify(me.calibration ?? null));
+  /** Si el borrador ocupa casi tanto como la escena entera, no es un lugar: sigue siendo mirar todo. */
+  const WHOLE_SCENE = 0.6;
+  /** Cuánto se espera a que la sala confirme el lugar antes de soltar el borrador (ms). */
+  const CONFIRM_WAIT_MS = 3000;
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
     // Si la pastilla desaparece a mitad del destello no llega animationend: que no vuelva a destellar al reaparecer.
@@ -96,6 +111,10 @@
   };
 
   function pressStart(event: PointerEvent) {
+    if (placing) {
+      if (fingers.size < 2) fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      return;
+    }
     const interaction = layer?.interaction;
     if (!interaction?.press) {
       if (!canTap()) return;
@@ -120,12 +139,14 @@
   }
 
   function pressMove(event: PointerEvent) {
+    if (placing) return placeMove(event);
     if (pressing?.pointer !== event.pointerId || !screenToCanvas) return;
     pressing.press = { ...pressing.press, to: canvasPoint(event) };
     layer?.interaction?.press?.(pressing.press);
   }
 
   function pressEnd(event: PointerEvent) {
+    fingers.delete(event.pointerId);
     if (pressing?.pointer !== event.pointerId) return;
     const { from, to, since } = pressing.press;
     pressing = null;
@@ -139,6 +160,7 @@
   }
 
   function pressCancel(pointer: number) {
+    fingers.delete(pointer);
     if (pressing?.pointer !== pointer) return;
     pressing = null;
     layer?.interaction?.press?.(null);
@@ -151,7 +173,7 @@
     homographyFrame = 0;
     if (!renderer || !homography) return;
     appliedAngle = tracker.current.angle;
-    const screen = appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography;
+    const screen = draft ?? (appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography);
     screenToCanvas = screen;
     renderer.setHomography(screen);
     sound?.setScreen(screen);
@@ -185,6 +207,69 @@
     const flipped = state.moved !== moved;
     moved = state.moved;
     report(flipped);
+  }
+
+  function startPlacing() {
+    if (!screenToCanvas) return;
+    if (pressing) pressCancel(pressing.pointer);
+    fingers.clear();
+    draft = screenToCanvas;
+    placing = true;
+  }
+
+  function seeEverything() {
+    draft = overviewHomography(calibratedQuads(room), width / height);
+    applyHomography();
+  }
+
+  function cancelPlacing() {
+    placing = false;
+    draft = null;
+    applyHomography();
+  }
+
+  function confirmPlacing() {
+    // Sin conexión el lugar no llegaría a la sala: se sigue acomodando hasta que vuelva.
+    if (!draft || !client.connected) return;
+    const everything = polygonArea(screenQuad(overviewHomography(calibratedQuads(room), width / height)));
+    const status = polygonArea(screenQuad(draft)) >= WHOLE_SCENE * everything ? 'overview' : 'manual';
+    placing = false;
+    client.send({ type: 'place', status, homography: [...draft] });
+    // Si la sala no lo confirma (lo rechazó, o era igual al que ya tenía), se vuelve a lo que ella dice.
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => {
+      if (placing) return;
+      draft = null;
+      applyHomography();
+    }, CONFIRM_WAIT_MS);
+  }
+
+  /** Un borrador solo vale si la sala lo aceptaría: ni dado vuelta, ni microscópico, ni del tamaño de un planeta. */
+  function tryDraft(next: Mat3) {
+    if (!placeable(next, 'manual')) return;
+    draft = next;
+    applyHomography();
+  }
+
+  /** Los dedos de ahora contra los de recién: uno corre la vista, dos además la agrandan y giran. */
+  function placeMove(event: PointerEvent) {
+    const before = fingers.get(event.pointerId);
+    if (!before || !draft) return;
+    // Un mouse que soltó el botón fuera de la ventana no avisa: sin botón apretado, ya no arrastra.
+    if (event.pointerType === 'mouse' && event.buttons === 0) return void fingers.delete(event.pointerId);
+    const now = { x: event.clientX, y: event.clientY };
+    const other = [...fingers].find(([id]) => id !== event.pointerId)?.[1] ?? before;
+    const otherNow = other === before ? now : other;
+    fingers.set(event.pointerId, now);
+    tryDraft(dragView(draft, { width, height }, before, other, now, otherNow));
+  }
+
+  function placeWheel(event: WheelEvent) {
+    if (!placing || !draft) return;
+    event.preventDefault();
+    const at = { x: event.clientX, y: event.clientY };
+    const factor = Math.exp(-event.deltaY * 0.0015);
+    tryDraft(dragView(draft, { width, height }, at, { x: at.x + 1, y: at.y }, at, { x: at.x + factor, y: at.y }));
   }
 
   function keepGoing() {
@@ -261,6 +346,7 @@
       clearInterval(hintTimer);
       clearTimeout(silentTimer);
       clearTimeout(reportTimer);
+      clearTimeout(confirmTimer);
       cancelAnimationFrame(homographyFrame);
       video?.dispose();
       renderer?.dispose();
@@ -282,6 +368,8 @@
       video = null;
       pressing = null;
       layer = buildLayer(content, room.framing ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 });
+      // Lo nuevo entra de a poco: al rearmar el juego para sumar a alguien, no se siente como un corte.
+      canvas.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease-out' });
       if (content.kind === 'scene' && room.framing) layer?.setFraming?.(room.framing);
       renderer!.setLayer(layer);
       sound = layer?.audio ? new SoundDirector(layer.audio) : null;
@@ -316,6 +404,23 @@
 
   // Va antes de aplicar la homografía. Una calibración nueva pasa a ser la referencia; si ya había movimiento para esta
   // misma calibración, la página se recargó y se retoma desde ahí.
+  // Cualquier novedad de la sala sobre este lugar (aunque solo cambie de "mirando todo" a "ubicada") suelta el borrador.
+  $effect(() => {
+    void calibrationKey;
+    untrack(() => {
+      if (placing) return;
+      draft = null;
+      applyHomography();
+    });
+  });
+
+  // Si la pantalla cambia de tamaño o se da vuelta, el borrador quedó con otra proporción: se empieza de nuevo.
+  $effect(() => {
+    void width;
+    void height;
+    untrack(() => placing && cancelPlacing());
+  });
+
   $effect(() => {
     void homographyKey;
     untrack(() => {
@@ -341,6 +446,13 @@
   $effect(() => {
     if (client.connected) untrack(() => report(true));
   });
+
+  // Quien entra con la función andando, o quien dirige al sumarse, no espera a nadie: ve la escena entera hasta elegir lugar.
+  $effect(() => {
+    if (homography || !client.connected || room.phase !== 'showing') return;
+    const fit = overviewHomography(untrack(() => calibratedQuads(room)), width / height);
+    client.send({ type: 'place', status: 'overview', homography: [...fit] });
+  });
 </script>
 
 <svelte:document onvisibilitychange={() => document.hidden && pressing && pressCancel(pressing.pointer)} />
@@ -363,19 +475,19 @@
   onpointerup={pressEnd}
   onpointercancel={(event) => pressCancel(event.pointerId)}
   onlostpointercapture={(event) => pressCancel(event.pointerId)}
+  onwheel={placeWheel}
 ></canvas>
 
 {#if !homography}
-  <main class="fill center lost">
-    <div class="badge" style:background={colorFor(me.number)}>{me.number + 1}</div>
-    <h2>No te pude ubicar</h2>
-    <p>Subí el brillo, sacá reflejos y pedile a {director?.name ?? 'quien saca la foto'} que recalibre.</p>
-  </main>
-{:else if moved}
-  <div class="fill center moved">
-    <h2>Me movieron</h2>
-    <p>Pedile a {director?.name ?? 'quien saca la foto'} que recalibre.</p>
-    <button class="secondary" onclick={keepGoing}>Seguir igual</button>
+  <main class="fill center"><p class="muted">Entrando a la función…</p></main>
+{:else if placing}
+  <div class="placing">
+    <p>Arrastrá y pellizcá hasta que lo que ves coincida con tu lugar.</p>
+    <div class="row">
+      <button onclick={confirmPlacing}>✓ Listo</button>
+      <button class="secondary" onclick={seeEverything}>Ver todo</button>
+      <button class="secondary" onclick={cancelPlacing}>Cancelar</button>
+    </div>
   </div>
 {:else if failed}
   <div class="toast">{failed}</div>
@@ -383,10 +495,26 @@
   <button class="fill center unblock" onclick={() => video?.resume()}>Tocá para empezar</button>
 {:else if sensorsSilent}
   <button class="sensors" onclick={enableSensors}>Tocá para que siga los giros</button>
-{:else if hint}
+{:else if hint && !overview}
   {#key tapFlash}
     <div class="hint" class:off={!hint.enabled} class:flash={flashing} style:--team={hint.color} onanimationend={() => (flashing = false)}>{hint.text}</div>
   {/key}
+{/if}
+
+{#if homography && !placing}
+  <div class="corner">
+    <button class="round" onclick={startPlacing} aria-label="Elegir mi lugar">⤢</button>
+    {#if onDirect}<button class="round" onclick={onDirect} aria-label="Volver a dirigir">🎬</button>{/if}
+  </div>
+  {#if overview}
+    <button class="notice" onclick={startPlacing}>Estás viendo todo. Tocá para elegir tu lugar</button>
+  {:else if moved}
+    <div class="notice">
+      Me movieron
+      <button class="link" onclick={startPlacing}>Acomodar</button>
+      <button class="link" onclick={keepGoing}>Seguir igual</button>
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -400,8 +528,69 @@
   .hidden {
     visibility: hidden;
   }
-  .lost {
-    background: #3a0d14;
+  .corner {
+    position: fixed;
+    top: 0.5rem;
+    right: 0.5rem;
+    display: flex;
+    gap: 0.4rem;
+  }
+  .round {
+    width: 2.2rem;
+    height: 2.2rem;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 1rem;
+    background: rgba(11, 13, 18, 0.45);
+    color: #fff;
+    opacity: 0.6;
+  }
+  .notice {
+    position: fixed;
+    left: 50%;
+    top: 0.6rem;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.35rem 0.8rem;
+    border-radius: 999px;
+    color: #fff;
+    background: rgba(11, 13, 18, 0.7);
+    white-space: nowrap;
+  }
+  .link {
+    padding: 0;
+    background: none;
+    color: var(--warn);
+    font: inherit;
+    text-decoration: underline;
+  }
+  .placing {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 0.7rem;
+    display: grid;
+    gap: 0.5rem;
+    justify-items: center;
+    text-align: center;
+    background: rgba(11, 13, 18, 0.78);
+  }
+  .placing p {
+    margin: 0;
+    font-size: 0.9rem;
+  }
+  .placing .row {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .placing button {
+    padding: 0.5rem 0.9rem;
+    font-size: 0.9rem;
   }
   .sensors {
     position: fixed;
@@ -410,9 +599,6 @@
     transform: translateX(-50%);
     font-size: 0.85rem;
     padding: 0.45rem 0.9rem;
-  }
-  .moved {
-    background: rgba(11, 13, 18, 0.78);
   }
   /* Chiquito y en un borde: la imagen compartida es lo importante. No recibe toques: toda la pantalla es el botón. */
   .hint {
@@ -440,24 +626,6 @@
     from {
       transform: translateX(-50%) scale(1.35);
     }
-  }
-  .moved h2 {
-    margin: 0;
-    color: var(--warn);
-  }
-  .lost h2 {
-    margin: 0;
-    color: var(--bad);
-  }
-  .badge {
-    width: 4rem;
-    height: 4rem;
-    border-radius: 1rem;
-    display: grid;
-    place-items: center;
-    font-size: 2rem;
-    font-weight: 900;
-    color: #0b0d12;
   }
   .unblock {
     position: fixed;

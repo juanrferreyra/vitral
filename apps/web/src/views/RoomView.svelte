@@ -12,6 +12,13 @@
   // El código sale de la URL y no cambia durante la vida de la vista.
   const client = new RoomClient(untrack(() => code));
   onDestroy(() => client.close());
+
+  /** Quien dirige eligió mostrar la escena en su teléfono; vuelve a los controles con un botón, o solo si se recalibra. */
+  let joined = $state(false);
+  const directing = $derived(client.isDirector && !(joined && client.room?.phase === 'showing'));
+  $effect(() => {
+    if (client.room && client.room.phase !== 'showing') joined = false;
+  });
 </script>
 
 {#if client.fatal}
@@ -21,8 +28,10 @@
   </main>
 {:else if !client.room || !client.me}
   <main class="fill center"><p class="muted">Conectando al grupo {code}…</p></main>
+{:else if directing}
+  <DirectorView {client} onJoin={() => (joined = true)} />
 {:else if client.isDirector}
-  <DirectorView {client} />
+  <WarpedView {client} onDirect={() => (joined = false)} />
 {:else if client.room.phase === 'calibrating'}
   <PatternView {client} />
   <DirectorGone {client} />

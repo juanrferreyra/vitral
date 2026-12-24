@@ -2,7 +2,7 @@
   import type { RotatedRect } from '@vitral/shared/geometry';
   import { contentKey, type Content } from '@vitral/shared/protocol';
   import { SCENES, VIDEOS, findScene, findVideo } from '../content/catalog';
-  import { calibratedQuads, calibratedScreens, sceneContent, startFraming } from '../director/framing';
+  import { calibratedQuads, calibratedScreens, sceneContent, staleScene, startFraming } from '../director/framing';
   import { TEST_IMAGE_ASPECT } from '../render/testImage';
   import type { RoomClient } from '../net/roomClient.svelte';
 
@@ -12,6 +12,7 @@
     showOutlines = $bindable(true),
     onRecalibrate,
     onFraming,
+    onJoin,
   }: {
     client: RoomClient;
     editing?: boolean;
@@ -19,6 +20,8 @@
     onRecalibrate: () => void;
     /** El encuadre pasa por el editor del director, que mantiene su copia local en sintonía. */
     onFraming: (framing: RotatedRect) => void;
+    /** Quien dirige pasa a mostrar la escena en su propio teléfono. */
+    onJoin: () => void;
   } = $props();
 
   const room = $derived(client.room!);
@@ -31,6 +34,20 @@
   const playing = $derived(room.playback?.playing ?? false);
   const screens = $derived(room.devices.filter((d) => d.id !== client.you && d.connected && d.calibration?.homography));
   const loaded = $derived(content ? screens.filter((d) => d.assetReady === contentKey(content)).length : 0);
+
+  const stale = $derived(staleScene(content, room));
+
+  /** Vuelve a armar la escena con las pantallas como están ahora, sin frenar la función: arranca sola desde el principio. */
+  function rebuild() {
+    if (content?.kind !== 'scene') return;
+    const screens = calibratedScreens(room);
+    const quads = screens.map((screen) => screen.quad);
+    const next = sceneContent(content.id, quads, content.seed, screens.map((screen) => screen.owner));
+    editing = false;
+    // En las escenas que se encuadran, el encuadre que eligió quien dirige se conserva.
+    const framing = framable && room.framing ? room.framing : startFraming(next, quads, aspectOf(next));
+    client.send({ type: 'setContent', content: next, framing, resume: true });
+  }
 
   function aspectOf(next: Content): number {
     return next.kind === 'video' ? (findVideo(next.id)?.aspect ?? 16 / 9) : TEST_IMAGE_ASPECT;
@@ -80,7 +97,14 @@
   {#if client.clockError !== null}· reloj ±{client.clockError} ms{/if}
 </p>
 
+{#if stale.outside || stale.moved}
+  <button class="include" onclick={rebuild}>
+    {stale.outside ? `Incluir ${stale.outside === 1 ? 'a la pantalla nueva' : `a las ${stale.outside} pantallas nuevas`} en el juego` : 'Rearmar el juego con los lugares nuevos'}
+  </button>
+{/if}
+
 <div class="row wrap">
+  <button class="secondary small" onclick={onJoin}>📱 Sumar mi pantalla</button>
   {#if framable}
     <button class="secondary small" class:active={editing} onclick={() => (editing = !editing)}>
       {editing ? '✓ Listo' : '✋ Encuadre'}
@@ -97,7 +121,7 @@
   <button class="secondary small" onclick={() => (showOutlines = !showOutlines)}>
     {showOutlines ? 'Ocultar contornos' : 'Ver contornos'}
   </button>
-  <button class="secondary small" onclick={onRecalibrate}>Recalibrar</button>
+  <button class="secondary small" onclick={onRecalibrate}>Recalibrar todo</button>
   <button class="secondary small" onclick={() => client.send({ type: 'releaseDirector' })}>Salir</button>
 </div>
 
@@ -131,5 +155,9 @@
   }
   .active {
     background: var(--accent);
+  }
+  .include {
+    padding: 0.55rem 0.8rem;
+    font-size: 0.9rem;
   }
 </style>

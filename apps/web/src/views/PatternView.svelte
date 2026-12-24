@@ -15,6 +15,8 @@
     partial: '#ffb020',
     doubtful: '#ffb020',
     missing: '#ff4d5e',
+    manual: '#ff4d5e',
+    overview: '#ff4d5e',
   };
 
   let canvas: HTMLCanvasElement;

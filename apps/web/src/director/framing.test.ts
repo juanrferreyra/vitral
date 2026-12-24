@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { rotatedCorners, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+import { project, rotatedCorners, screenQuad, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
 import { cameraFor, plainFraming, START_VIEW, zoomed, zoomFor } from '../scenes/blackhole/well';
-import { coverScreens, pinch, rotateAround, sceneContent, startFraming, zoomAround } from './framing';
+import type { RoomState } from '@vitral/shared/protocol';
+import { calibratedScreens, coverScreens, dragView, overviewHomography, pinch, rotateAround, sceneContent, staleScene, startFraming, zoomAround } from './framing';
 
 const square: RotatedRect = { x: 0, y: 0, width: 2, height: 1, rotation: 0 };
 
@@ -120,5 +121,68 @@ describe('gestos sin giro', () => {
     expect(centerOf(upright).x).toBeCloseTo(0.5, 12);
     expect(centerOf(upright).y).toBeCloseTo(0.25, 12);
     expect(upright.width).toBeCloseTo(Math.hypot(0.4, 0.2) / 0.4, 12);
+  });
+});
+
+describe('ubicarse a mano', () => {
+  const phone = { width: 400, height: 800 };
+  const start: Mat3 = [0.5, 0, 0.1, 0, 1, 0.2, 0, 0, 1];
+  const seenAt = (view: Mat3, finger: Vec2) => project(view, { x: finger.x / phone.width, y: finger.y / phone.height });
+  const screenOf = (id: string, number: number, homography: number[], status: 'ok' | 'manual' | 'overview' = 'ok') => ({
+    id,
+    name: id,
+    number,
+    connected: true,
+    ready: true,
+    viewport: { width: 400, height: 800, dpr: 2 },
+    calibration: { status, markers: 0, homography },
+  });
+  const roomOf = (...devices: RoomState['devices']): RoomState => ({ code: 'ABCD', createdAt: 0, updatedAt: 0, phase: 'showing', devices });
+  const left = [0.2, 0, 0.1, 0, 0.4, 0.1, 0, 0, 1];
+  const right = [0.2, 0, 0.6, 0, 0.4, 0.1, 0, 0, 1];
+
+  it('la vista entera muestra todas las pantallas ubicadas, con aire y sin deformar', () => {
+    const quads = [screenQuad(left as unknown as Mat3), screenQuad(right as unknown as Mat3)];
+    const portrait = screenQuad(overviewHomography(quads, 0.5));
+    const landscape = screenQuad(overviewHomography(quads, 2));
+    const everyCorner = quads.flat();
+    const inside = (view: Vec2[], p: Vec2) => p.x > view[0]!.x && p.x < view[1]!.x && p.y > view[0]!.y && p.y < view[2]!.y;
+
+    everyCorner.forEach((corner) => expect(inside(portrait, corner) && inside(landscape, corner)).toBe(true));
+    expect((portrait[1]!.x - portrait[0]!.x) / (portrait[2]!.y - portrait[1]!.y)).toBeCloseTo(0.5);
+    expect((landscape[1]!.x - landscape[0]!.x) / (landscape[2]!.y - landscape[1]!.y)).toBeCloseTo(2);
+    expect(screenQuad(overviewHomography([], 1))[0]!.x).toBeLessThan(0);
+  });
+
+  it('con un dedo la escena sigue al dedo; con dos, lo que estaba bajo cada dedo sigue bajo ese dedo', () => {
+    const [fingerA, fingerB] = [{ x: 100, y: 200 }, { x: 300, y: 600 }];
+    const [movedA, movedB] = [{ x: 60, y: 350 }, { x: 380, y: 420 }];
+    const dragged = dragView(start, phone, fingerA, fingerA, movedA, movedA);
+    const pinched = dragView(start, phone, fingerA, fingerB, movedA, movedB);
+
+    expectClose(seenAt(dragged, movedA), seenAt(start, fingerA));
+    expectClose(seenAt(dragged, { x: movedA.x + 50, y: movedA.y }), seenAt(start, { x: fingerA.x + 50, y: fingerA.y }));
+    expectClose(seenAt(pinched, movedA), seenAt(start, fingerA));
+    expectClose(seenAt(pinched, movedB), seenAt(start, fingerB));
+    expect(dragView(start, phone, fingerA, fingerB, fingerA, fingerB)).toEqual(start.map((value) => expect.closeTo(value, 9)));
+  });
+
+  it('quien mira la escena entera no cuenta como pantalla del juego, y la escena avisa si falta alguien o alguien cambió de lugar', () => {
+    const playing = roomOf(screenOf('a', 0, left), screenOf('b', 1, right));
+    const screens = calibratedScreens(playing);
+    const content = sceneContent('river', screens.map((screen) => screen.quad), 5, screens.map((screen) => screen.owner));
+    const withWatcher = roomOf(...playing.devices, screenOf('c', 2, [1, 0, 0, 0, 1, 0, 0, 0, 1], 'overview'));
+    const withNewcomer = roomOf(...playing.devices, screenOf('c', 2, [0.2, 0, 0.35, 0, 0.4, 0.5, 0, 0, 1], 'manual'));
+    const nudged = roomOf(screenOf('a', 0, [0.2, 0, 0.101, 0, 0.4, 0.1, 0, 0, 1]), screenOf('b', 1, right));
+    const relocated = roomOf(screenOf('a', 0, [0.2, 0, 0.1, 0, 0.4, 0.6, 0, 0, 1], 'manual'), screenOf('b', 1, right));
+
+    expect(calibratedScreens(withWatcher).map((screen) => screen.owner)).toEqual([0, 1]);
+    expect(staleScene(content, playing)).toEqual({ outside: 0, moved: false });
+    expect(staleScene(content, withWatcher)).toEqual({ outside: 0, moved: false });
+    expect(staleScene(content, withNewcomer)).toEqual({ outside: 1, moved: false });
+    expect(staleScene(content, nudged)).toEqual({ outside: 0, moved: false });
+    expect(staleScene(content, relocated)).toEqual({ outside: 0, moved: true });
+    expect(staleScene(content, roomOf(screenOf('b', 1, right)))).toEqual({ outside: 0, moved: true });
+    expect(staleScene({ kind: 'testImage' }, withNewcomer)).toEqual({ outside: 0, moved: false });
   });
 });

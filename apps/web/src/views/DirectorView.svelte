@@ -13,7 +13,7 @@
   import type { RoomClient } from '../net/roomClient.svelte';
   import ShowControls from './ShowControls.svelte';
 
-  let { client }: { client: RoomClient } = $props();
+  let { client, onJoin }: { client: RoomClient; onJoin: () => void } = $props();
 
   const DETECT_MAX_WIDTH = 1600;
   const SCAN_STATUS_INTERVAL_MS = 500;
@@ -22,6 +22,8 @@
     partial: 'Parcial',
     doubtful: 'Dudosa',
     missing: 'No la veo',
+    manual: 'A mano',
+    overview: 'Viendo todo',
   };
 
   let video: HTMLVideoElement;
@@ -51,7 +53,7 @@
   /** Lo que informan los sensores de cada pantalla después de calibrar: si quedó movida o cuánto la giraron. */
   function motionLabel(device: DeviceState, status: CalibrationStatus | 'waiting'): string | null {
     if (status === 'waiting' || !device.motion) return null;
-    if (device.motion.moved) return 'Movida: recalibrá';
+    if (device.motion.moved) return 'Movida';
     const degrees = Math.round((device.motion.angle * 180) / Math.PI);
     return degrees ? `${STATUS_LABEL[status]} · girada ${degrees}°` : null;
   }
@@ -200,7 +202,7 @@
       ? solutions
       : room.devices.flatMap((d) => {
           const homography = screenHomography(d);
-          if (!homography || !room.photo) return [];
+          if (!homography || !room.photo || d.calibration?.status === 'overview') return [];
           return [{ deviceId: d.id, quad: screenQuad(homography).map((p) => ({ x: p.x * room.photo!.width, y: p.y * room.photo!.width })) }];
         });
 
@@ -473,7 +475,7 @@
         <button class="secondary" onclick={() => client.send({ type: 'releaseDirector' })}>Salir</button>
       </div>
     {:else}
-      <ShowControls {client} bind:editing bind:showOutlines onRecalibrate={recalibrate} onFraming={queueFraming} />
+      <ShowControls {client} bind:editing bind:showOutlines onRecalibrate={recalibrate} onFraming={queueFraming} {onJoin} />
     {/if}
   </section>
 </main>

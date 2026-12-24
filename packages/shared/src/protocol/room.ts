@@ -1,4 +1,6 @@
+import { isConvexQuad, polygonArea, screenQuad, toMat3 } from '../geometry';
 import {
+  CANVAS_LIMIT,
   MAX_DEVICES_PER_ROOM,
   MAX_SCREEN_NUMBER,
   PROTOCOL_VERSION,
@@ -62,10 +64,11 @@ function viewportPatch(device: DeviceState, viewport: Viewport): Partial<DeviceS
 
 /**
  * Cada pestaña nueva es una identidad nueva (re-escanear el QR abre otra). Los desconectados que no son el director ni
- * tienen una calibración vigente no aportan nada y, si se acumulan, llenan la sala y corren los números.
+ * tienen un lugar vigente (los que solo miraban la escena entera no lo tienen) no aportan nada y, si se acumulan, llenan la sala y corren los números.
  */
 function withoutGhosts(room: RoomState): RoomState {
-  const keep = (d: DeviceState) => d.connected || d.id === room.directorId || Boolean(d.calibration?.homography);
+  const placed = (d: DeviceState) => Boolean(d.calibration?.homography) && d.calibration?.status !== 'overview';
+  const keep = (d: DeviceState) => d.connected || d.id === room.directorId || placed(d);
   return { ...room, devices: room.devices.filter(keep) };
 }
 
@@ -83,6 +86,23 @@ function clearCalibration(room: RoomState): RoomState {
     taps: undefined,
     devices: room.devices.map(({ calibration: _calibration, scanStatus: _scanStatus, motion: _motion, ...device }) => device),
   };
+}
+
+/** Lo más lejos y lo más grande que puede quedar una pantalla ubicada a mano, en el lienzo: con más, no se podría armar una escena. */
+const PLACE_LIMIT = 10;
+const PLACE_MAX_AREA = 16;
+const PLACE_MIN_AREA = 1e-6;
+
+/**
+ * Si una pantalla puede quedar con esa homografía: su contorno tiene que ser un cuadrilátero de verdad, de tamaño
+ * razonable y cerca de las demás. Una vista de la escena entera puede ser más grande, pero no infinita.
+ */
+export function placeable(homography: readonly number[], status: 'manual' | 'overview'): boolean {
+  const quad = screenQuad(toMat3(homography));
+  const reach = status === 'overview' ? CANVAS_LIMIT : PLACE_LIMIT;
+  if (!quad.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Math.abs(p.x) <= reach && Math.abs(p.y) <= reach)) return false;
+  const area = polygonArea(quad);
+  return isConvexQuad(quad) && area >= PLACE_MIN_AREA && (status === 'overview' || area <= PLACE_MAX_AREA);
 }
 
 const DIRECTOR_ONLY = new Set<ClientMessage['type']>([
@@ -181,7 +201,22 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
       });
     case 'setContent':
       if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
-      return touched({ ...room, content: message.content, framing: message.framing ?? room.framing, playback: STOPPED, taps: undefined });
+      return touched({
+        ...room,
+        content: message.content,
+        framing: message.framing ?? room.framing,
+        playback: message.resume && room.playback?.playing ? { playing: true, position: 0, startAt: now + PLAY_LEAD_MS } : STOPPED,
+        taps: undefined,
+      });
+    case 'place': {
+      const target = message.device ?? deviceId;
+      if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
+      if (target !== deviceId && room.directorId !== deviceId) return { ok: false, code: 'forbidden', message: 'Solo quien dirige puede acomodar otra pantalla.' };
+      if (!room.devices.some((d) => d.id === target)) return { ok: false, code: 'invalid', message: 'Esa pantalla ya no está en el grupo.' };
+      if (!placeable(message.homography, message.status)) return { ok: false, code: 'invalid', message: 'Ese lugar queda demasiado lejos o es demasiado grande.' };
+      // Lo que midieron los sensores era respecto del lugar anterior.
+      return touched(updateDevice(room, target, { calibration: { status: message.status, markers: 0, homography: [...message.homography] }, motion: undefined }));
+    }
     case 'setFraming':
       if (room.phase !== 'showing') return { ok: false, code: 'invalid', message: 'Primero hay que calibrar.' };
       return touched({ ...room, framing: message.framing });
@@ -205,8 +240,9 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
       const playback = room.playback;
       const device = room.devices.find((d) => d.id === deviceId)!;
       const keepFor = room.content?.kind === 'scene' ? TAP_WINDOWS.get(room.content.id) : undefined;
-      // Solo quien muestra su parte de la escena: una pantalla sin ubicar o el director no manejan un auto.
-      if (room.phase !== 'showing' || !keepFor || !playback?.playing || !device.calibration?.homography) return { ok: true, room };
+      // Solo quien muestra su parte de la escena: una pantalla sin ubicar, o que la mira entera sin haber elegido lugar, no maneja un auto.
+      const placed = device.calibration?.homography && device.calibration.status !== 'overview';
+      if (room.phase !== 'showing' || !keepFor || !playback?.playing || !placed) return { ok: true, room };
       const at = playbackPosition(playback, now + TAP_LEAD_MS);
       // Antes de la largada no hay carrera que cambiar: caería en la vuelta anterior y forzaría a recalcularla.
       if (at < 0) return { ok: true, room };

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -33,7 +33,11 @@ export const markerPlacementSchema = z.object({
 });
 export type MarkerPlacement = z.infer<typeof markerPlacementSchema>;
 
-export const calibrationStatusSchema = z.enum(['ok', 'partial', 'doubtful', 'missing']);
+/**
+ * Cómo quedó ubicada una pantalla. Las cuatro primeras salen de la foto. `manual`: la acomodaron a mano, sin foto.
+ * `overview`: todavía no eligió lugar y ve la escena entera; no cuenta como una pantalla más del juego.
+ */
+export const calibrationStatusSchema = z.enum(['ok', 'partial', 'doubtful', 'missing', 'manual', 'overview']);
 export type CalibrationStatus = z.infer<typeof calibrationStatusSchema>;
 
 export const deviceCalibrationSchema = z.object({
@@ -142,7 +146,12 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     content: contentSchema,
   }),
   z.object({ type: z.literal('recalibrate') }),
-  z.object({ type: z.literal('setContent'), content: contentSchema, framing: framingSchema.optional() }),
+  /** `resume`: si se estaba reproduciendo, arranca solo desde el principio en vez de quedar en pausa. */
+  z.object({ type: z.literal('setContent'), content: contentSchema, framing: framingSchema.optional(), resume: z.boolean().optional() }),
+  /**
+   * Ubica una pantalla a mano, sin foto ni interrumpir a las demás: la propia, o cualquiera si lo manda quien dirige.
+   */
+  z.object({ type: z.literal('place'), device: deviceId.optional(), status: z.enum(['manual', 'overview']), homography: mat3 }),
   z.object({ type: z.literal('setFraming'), framing: framingSchema }),
   z.object({ type: z.literal('play') }),
   z.object({ type: z.literal('pause') }),

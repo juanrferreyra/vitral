@@ -359,6 +359,93 @@ describe('reproducción', () => {
   });
 });
 
+describe('ubicar una pantalla a mano', () => {
+  const whole = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const corner = [0.2, 0, 0.1, 0, 0.3, 0.4, 0, 0, 1];
+  const showing = (): RoomState => {
+    const claimed = apply(roomWith(juan, ana), juan, { type: 'claimDirector' });
+    const calibrated = apply(claimed, juan, {
+      type: 'calibration',
+      photo: { width: 1280, height: 720 },
+      devices: { [ana]: { status: 'ok', markers: 4, homography: corner } },
+      framing: { x: 0, y: 0, width: 1, height: 1, rotation: 0 },
+      content: { kind: 'scene', id: 'river', seed: 3, path: { points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], closed: false }, scale: 0.3, screens: [], owners: [] },
+    });
+    return apply(calibrated, juan, { type: 'play' });
+  };
+  const calibrationOf = (room: RoomState, id: string) => room.devices.find((d) => d.id === id)?.calibration;
+
+  it('quien entra con la función andando se ubica solo sin tocar a nadie más ni frenar la reproducción', () => {
+    const before = showing();
+    const joined = apply(before, luz, hello(luz));
+    const seeingAll = apply(joined, luz, { type: 'place', status: 'overview', homography: whole });
+    const placed = apply(seeingAll, luz, { type: 'place', status: 'manual', homography: corner });
+
+    expect(calibrationOf(seeingAll, luz)).toEqual({ status: 'overview', markers: 0, homography: whole });
+    expect(calibrationOf(placed, luz)).toEqual({ status: 'manual', markers: 0, homography: corner });
+    expect(placed.phase).toBe('showing');
+    expect(placed.playback).toEqual(before.playback);
+    expect(placed.content).toEqual(before.content);
+    expect(calibrationOf(placed, ana)).toEqual(calibrationOf(before, ana));
+  });
+
+  it('quien dirige puede ubicarse y acomodar a otro; los demás solo a sí mismos, y nadie antes de calibrar', () => {
+    const room = showing();
+    const directorJoins = apply(room, juan, { type: 'place', status: 'manual', homography: corner });
+    const moved = apply({ ...room, devices: room.devices.map((d) => (d.id === ana ? { ...d, motion: { angle: 0.4, moved: true } } : d)) }, juan, { type: 'place', device: ana, status: 'manual', homography: whole });
+    const byAnother = applyMessage(room, ana, { type: 'place', device: juan, status: 'manual', homography: whole }, 1);
+    const gone = applyMessage(room, juan, { type: 'place', device: 'device-nadie-99', status: 'manual', homography: whole }, 1);
+    const tooEarly = applyMessage(roomWith(juan), juan, { type: 'place', status: 'manual', homography: whole }, 1);
+
+    expect(calibrationOf(directorJoins, juan)?.homography).toEqual(corner);
+    expect(calibrationOf(moved, ana)).toEqual({ status: 'manual', markers: 0, homography: whole });
+    expect(moved.devices.find((d) => d.id === ana)?.motion).toBeUndefined();
+    expect(byAnother).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(gone).toMatchObject({ ok: false, code: 'invalid' });
+    expect(tooEarly).toMatchObject({ ok: false, code: 'invalid' });
+    expect(applyMessage(room, ana, { type: 'place', status: 'manual', homography: [0, 0, 0, 0, 0, 0, 0, 0, 0] }, 1)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(applyMessage(room, ana, { type: 'place', status: 'manual', homography: [1, 0, 0, 0, 1, 0, -1, 0, 1] }, 1)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(applyMessage(room, ana, { type: 'place', status: 'manual', homography: [50, 0, 0, 0, 50, 0, 0, 0, 1] }, 1)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(applyMessage(room, ana, { type: 'place', status: 'manual', homography: [5, 0, 0, 0, 5, 0, 0, 0, 1] }, 1)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(applyMessage(room, ana, { type: 'place', status: 'overview', homography: [50, 0, 0, 0, 50, 0, 0, 0, 1] }, 1)).toMatchObject({ ok: true });
+    expect(applyMessage(room, ana, { type: 'place', status: 'overview', homography: [500, 0, 0, 0, 500, 0, 0, 0, 1] }, 1)).toMatchObject({ ok: false, code: 'invalid' });
+    expect(parseClientMessage({ type: 'place', status: 'ok', homography: whole })).toBeNull();
+    expect(parseClientMessage({ type: 'place', status: 'manual', homography: [1, 2, 3] })).toBeNull();
+    expect(parseClientMessage({ type: 'place', status: 'manual', homography: whole.map(() => Infinity) })).toBeNull();
+  });
+
+  it('rearmar la escena con `resume` sigue reproduciendo desde el principio; sin eso, o en pausa, queda frenada', () => {
+    const playing = showing();
+    const content = playing.content!;
+    const resumed = applyMessage(playing, juan, { type: 'setContent', content, resume: true }, 50_000);
+    const plain = apply(playing, juan, { type: 'setContent', content });
+    const paused = apply(apply(playing, juan, { type: 'pause' }), juan, { type: 'setContent', content, resume: true });
+
+    expect(resumed.ok && resumed.room.playback).toEqual({ playing: true, position: 0, startAt: 50_000 + PLAY_LEAD_MS });
+    expect(plain.playback?.playing).toBe(false);
+    expect(paused.playback?.playing).toBe(false);
+  });
+
+  it('quien mira la escena entera sin haber elegido lugar no puede tocar; cuando elige, sí', () => {
+    const room = { ...showing(), content: { kind: 'scene' as const, id: 'grandprix', seed: 3, path: { points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], closed: false }, scale: 0.3, screens: [], owners: [] } };
+    const watching = apply(apply(room, luz, hello(luz)), luz, { type: 'place', status: 'overview', homography: whole });
+    const tappedWatching = applyMessage(watching, luz, { type: 'tap' }, 60_000);
+    const tappedPlaced = applyMessage(apply(watching, luz, { type: 'place', status: 'manual', homography: corner }), luz, { type: 'tap' }, 60_000);
+
+    expect(tappedWatching.ok && tappedWatching.room.taps).toBeUndefined();
+    expect(tappedPlaced.ok && tappedPlaced.room.taps).toHaveLength(1);
+  });
+
+  it('al entrar alguien nuevo se limpian los desconectados que solo miraban la escena entera, no los que tenían lugar', () => {
+    const room = showing();
+    const watcher = apply(apply(room, luz, hello(luz)), luz, { type: 'place', status: 'overview', homography: whole });
+    const bothGone = disconnect(disconnect(watcher, luz, 2), ana, 2);
+    const afterNewcomer = apply(bothGone, 'device-nuevo-4', hello('device-nuevo-4'));
+
+    expect(afterNewcomer.devices.map((d) => d.id)).toEqual([juan, ana, 'device-nuevo-4']);
+  });
+});
+
 describe('isRoomCode', () => {
   it('acepta solo 4 letras del alfabeto sin ambigüedades', () => {
     expect(isRoomCode('ABCD')).toBe(true);

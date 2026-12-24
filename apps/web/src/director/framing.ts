@@ -1,9 +1,11 @@
 import {
   analyzeLayout,
+  multiply,
   boundingRect,
   coverRect,
   polygonArea,
   screenQuad,
+  type Mat3,
   type RotatedRect,
   type Vec2,
 } from '@vitral/shared/geometry';
@@ -58,7 +60,8 @@ export function rotateAround(f: RotatedRect, anchor: Vec2, angle: number): Rotat
 export function calibratedScreens(room: RoomState): { quad: Vec2[]; owner: number }[] {
   return room.devices.flatMap((d) => {
     const homography = screenHomography(d);
-    return homography ? [{ quad: screenQuad(homography), owner: d.number }] : [];
+    // Quien todavía mira la escena entera no ocupa un lugar: no es una pantalla más del juego.
+    return homography && d.calibration?.status !== 'overview' ? [{ quad: screenQuad(homography), owner: d.number }] : [];
   });
 }
 
@@ -91,4 +94,53 @@ export function sceneContent(id: string, quads: Vec2[][], seed: number, owners: 
     screens: layout.order.map((i) => quads[i]!),
     owners: owners.length === quads.length ? layout.order.map((i) => owners[i]!) : [],
   };
+}
+
+/** Cuánto aire se deja alrededor de las pantallas en la vista de la escena entera, como fracción de lo que ocupan. */
+const OVERVIEW_MARGIN = 0.08;
+
+/**
+ * Homografía con la que una pantalla ve la escena entera: todas las pantallas ubicadas, con un poco de aire, sin
+ * deformar. `aspect` es el ancho sobre el alto de esa pantalla. Sin ninguna ubicada, muestra el cuadrado unidad.
+ */
+export function overviewHomography(quads: Vec2[][], aspect: number): Mat3 {
+  const around = quads.length ? boundingRect(quads.flat()) : { x: 0, y: 0, width: 1, height: 1 };
+  const margin = OVERVIEW_MARGIN * Math.max(around.width, around.height, MIN_SIZE);
+  const padded = { x: around.x - margin, y: around.y - margin, width: around.width + 2 * margin, height: around.height + 2 * margin };
+  const seen = coverRect(padded, aspect);
+  return [seen.width, 0, seen.x, 0, seen.height, seen.y, 0, 0, 1];
+}
+
+/**
+ * Mueve lo que ve una pantalla siguiendo los dedos: los puntos de la escena que estaban bajo cada dedo siguen bajo ese
+ * dedo. Con un dedo (a = b) solo se corre; con dos, además se agranda y gira. Los dedos van en píxeles de la pantalla.
+ */
+export function dragView(view: Mat3, size: { width: number; height: number }, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2): Mat3 {
+  const prev = { x: prevB.x - prevA.x, y: prevB.y - prevA.y };
+  const cur = { x: curB.x - curA.x, y: curB.y - curA.y };
+  const spread = cur.x * cur.x + cur.y * cur.y;
+  // Lleva los dedos de ahora a donde estaban: el cociente de los dos vectores, como números complejos.
+  const [re, im] = spread > 1e-9 && prev.x * prev.x + prev.y * prev.y > 1e-9 ? [(prev.x * cur.x + prev.y * cur.y) / spread, (prev.y * cur.x - prev.x * cur.y) / spread] : [1, 0];
+  const back: Mat3 = [re, -im, prevA.x - (re * curA.x - im * curA.y), im, re, prevA.y - (im * curA.x + re * curA.y), 0, 0, 1];
+  const toPixels: Mat3 = [size.width, 0, 0, 0, size.height, 0, 0, 0, 1];
+  const fromPixels: Mat3 = [1 / size.width, 0, 0, 0, 1 / size.height, 0, 0, 0, 1];
+  return multiply(view, multiply(fromPixels, multiply(back, toPixels)));
+}
+
+/**
+ * Si conviene rearmar una escena: cuántas pantallas ubicadas no están en el juego, y si alguna de las que juegan
+ * cambió de lugar desde que se armó. La escena se arma con la lista de pantallas, así que no se entera sola.
+ */
+export function staleScene(content: Content | undefined, room: RoomState): { outside: number; moved: boolean } {
+  if (content?.kind !== 'scene' || !content.screens || !content.owners?.length) return { outside: 0, moved: false };
+  const now = calibratedScreens(room);
+  const middle = (quad: Vec2[]) => ({ x: quad.reduce((sum, p) => sum + p.x, 0) / quad.length, y: quad.reduce((sum, p) => sum + p.y, 0) / quad.length });
+  const moved = content.owners.some((owner, index) => {
+    const current = now.find((screen) => screen.owner === owner);
+    // Si ya no tiene lugar (se fue, o volvió a mirar la escena entera), la escena quedó con una pantalla de más.
+    if (!current) return true;
+    const [before, after] = [middle(content.screens![index]!), middle(current.quad)];
+    return Math.hypot(after.x - before.x, after.y - before.y) > 0.1 * content.scale;
+  });
+  return { outside: now.filter((screen) => !content.owners!.includes(screen.owner)).length, moved };
 }
