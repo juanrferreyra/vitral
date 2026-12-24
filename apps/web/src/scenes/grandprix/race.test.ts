@@ -82,25 +82,29 @@ describe('Gran Premio', () => {
   });
 
   it('ningún auto retrocede, y solo sale del asfalto el que se fue largo o hizo un trompo, nunca más allá de las defensas', () => {
-    for (const screens of Object.values(layouts)) {
+    const broken: string[] = [];
+    for (const [name, screens] of Object.entries(layouts)) {
       for (const seed of [3, 8]) {
         const race = raceFor(screens, seed);
         const barrier = race.track.halfWidth + race.track.kerbWidth + RUNOFF * SCALE;
         for (let car = 0; car < CARS; car++) {
           const mistakes = race.incidents.filter((incident) => incident.car === car);
           const spins = mistakes.filter((incident) => incident.kind === 'spin');
+          const during = (incidents: typeof mistakes, time: number) => incidents.some((incident) => time >= incident.start && time < incident.end + 3);
           for (let i = 1; i < race.s[car]!.length; i++) {
             const time = i / 60;
             const reach = Math.abs(race.lateral[car]![i]!) + race.carWidth / 2;
-            const spinning = spins.some((incident) => time >= incident.start && time < incident.end + 3);
-            expect(race.s[car]![i]!).toBeGreaterThanOrEqual(race.s[car]![i - 1]!);
-            expect(Math.abs(race.lateral[car]![i]!)).toBeLessThanOrEqual(barrier + 1e-12);
-            if (!spinning) expect(reach).toBeLessThan(race.track.halfWidth + race.track.kerbWidth + race.carWidth);
-            if (reach > race.track.halfWidth) expect(mistakes.some((incident) => time >= incident.start && time < incident.end + 3)).toBe(true);
+            const where = `${name} ${seed}, auto ${car}, ${time.toFixed(2)} s`;
+            if (race.s[car]![i]! < race.s[car]![i - 1]!) broken.push(`retrocede: ${where}`);
+            if (Math.abs(race.lateral[car]![i]!) > barrier + 1e-12) broken.push(`pasa las defensas: ${where}`);
+            if (reach >= race.track.halfWidth + race.track.kerbWidth + race.carWidth && !during(spins, time)) broken.push(`afuera sin trompo: ${where}`);
+            if (reach > race.track.halfWidth && !during(mistakes, time)) broken.push(`fuera del asfalto sin error: ${where}`);
           }
         }
       }
     }
+
+    expect(broken.slice(0, 5)).toEqual([]);
   });
 
   it('crowns the first car to complete the laps and then starts over', () => {
