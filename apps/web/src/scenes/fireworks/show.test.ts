@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import { TAP_LEAD_MS, TAP_WINDOWS, type SceneTap } from '@vitral/shared/protocol';
-import { buildShow, CYCLE, FINALE, MAX_SHOW_ROCKETS, MAX_TAP_ROCKETS, ROCKET_LIFETIME, rocketAt, sparksAt, TAP_SLOT, TAPS_PER_SLOT } from './show';
+import { buildShow, burstMotion, CYCLE, FINALE, MAX_SHOW_ROCKETS, MAX_TAP_ROCKETS, MOST_BURST_LIGHTS, ROCKET_LIFETIME, rocketAt, sparksAt, starLight, starsOf, TAP_SLOT, TAPS_PER_SLOT, trailOf, type Burst, type BurstKind } from './show';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -16,6 +16,15 @@ const row = [screenAt(0, 0.3), screenAt(0.3, 0.32), screenAt(0.6, 0.29), screenA
 const owners = [5, 2, 7, 0];
 const showOf = (seed = 3) => buildShow({ screens: row, scale: 0.15, seed, owners });
 const ownColor = (device: number) => `#00000${device}`;
+const scale = 0.15;
+const programOf = (seed = 3) => {
+  const show = showOf(seed);
+  const seen = new Map<number, Burst>();
+  for (let t = 0; t < 400; t += 0.4) for (const rocket of show.rocketsAt(t, [], ownColor)) seen.set(rocket.launch, rocket.burst);
+  return [...seen.values()];
+};
+const oneOf = (kind: BurstKind) => programOf().find((burst) => burst.kind === kind)!;
+const lengthOf = (reach: Vec2) => Math.hypot(reach.x, reach.y);
 const launchesBetween = (from: number, to: number, taps: SceneTap[] = [], seed = 3) => {
   const show = showOf(seed);
   const seen = new Map<string, number>();
@@ -128,5 +137,83 @@ describe('fuegos artificiales', () => {
     expect(spreadAt(0.1)).toBeLessThanOrEqual(rocket!.burst.radius * 1.5);
     expect(glowAt(rocket!.burst.life * 0.9)).toBeLessThan(glowAt(0.1));
     expect(sparksAt(rocket!.burst, rocket!.to, rocket!.burst.life)).toEqual([]);
+  });
+
+  it('el programa mezcla todos los tipos de explosión y muchos colores, todas mucho más chicas que una pantalla', () => {
+    const bursts = programOf();
+    const kinds = new Set(bursts.map((burst) => burst.kind));
+    const colors = new Set(bursts.flatMap((burst) => burst.colors));
+
+    expect([...kinds].sort()).toEqual(['changing', 'chrysanthemum', 'crackle', 'palm', 'peony', 'pistil', 'ring', 'saturn', 'strobe', 'willow']);
+    expect(colors.size).toBeGreaterThanOrEqual(10);
+    bursts.forEach((burst) => expect(burst.radius).toBeLessThan(0.4 * scale));
+    bursts.forEach((burst) => expect(burst.radius).toBeGreaterThan(0.17 * scale));
+    bursts.forEach((burst) => expect(starsOf(burst).length * trailOf(burst).points).toBeLessThanOrEqual(MOST_BURST_LIGHTS));
+    expect(starsOf(bursts[0]!)).toEqual(starsOf(bursts[0]!));
+  });
+
+  it('el cohete de un toque explota donde se tocó si fue en el cielo de su pantalla, y si no, arriba del medio', () => {
+    const tapAt = 10.25;
+    const explodesAt = (touched: Vec2 | null) => {
+      const tap = touched ? { device: 7, at: tapAt, gesture: { from: touched, to: touched, hold: 0 } } : { device: 7, at: tapAt };
+      return showOf().rocketsAt(tapAt + 0.5, [tap], ownColor).find((rocket) => rocket.device === 7)!;
+    };
+    const inTheSky = { x: 0.75, y: 0.33 };
+    const onTheCity = { x: 0.75, y: 0.4 };
+    const onAnotherScreen = { x: 0.1, y: 0.33 };
+    const unaimed = explodesAt(null);
+
+    expect(explodesAt(inTheSky).to).toEqual(inTheSky);
+    expect(explodesAt(inTheSky).from.x).toBeCloseTo(inTheSky.x, 9);
+    expect(explodesAt(onTheCity).to).toEqual(unaimed.to);
+    expect(explodesAt(onAnotherScreen).to).toEqual(unaimed.to);
+    expect(insideQuad(row[2]!, unaimed.to)).toBe(true);
+    expect(explodesAt(inTheSky).burst).toEqual(unaimed.burst);
+  });
+
+  it('el anillo es una elipse, saturno una bola con anillo de otro color y el pistilo una bola chica de otro color adentro', () => {
+    const [ring, saturn, pistil] = [oneOf('ring'), oneOf('saturn'), oneOf('pistil')];
+    const reaches = (burst: Burst, color: number) => starsOf(burst).filter((star) => star.color === color).map((star) => lengthOf(star.reach));
+    const ringReaches = reaches(ring, 0);
+
+    expect(Math.max(...ringReaches)).toBeCloseTo(1, 1);
+    expect(Math.min(...ringReaches)).toBeGreaterThan(0.25);
+    expect(Math.max(...reaches(saturn, 0))).toBeLessThan(0.56);
+    expect(Math.max(...reaches(saturn, 1))).toBeCloseTo(1, 1);
+    expect(Math.max(...reaches(pistil, 1))).toBeLessThan(0.43);
+    expect(Math.max(...reaches(pistil, 0))).toBeGreaterThan(0.9);
+    expect(reaches(pistil, 1).length).toBeGreaterThan(20);
+  });
+
+  it('una cambia de color a mitad de camino, otra titila y otra termina con un chispazo blanco en cada chispa', () => {
+    const [changing, strobe, crackle] = [oneOf('changing'), oneOf('strobe'), oneOf('crackle')];
+    const firstOf = (burst: Burst) => starsOf(burst)[0]!;
+    const strobeGlows = Array.from({ length: 60 }, (_, k) => starLight(strobe, firstOf(strobe), 0.2 + k * 0.01).glow);
+    const crackling = firstOf(crackle);
+    const itsEnd = crackle.life * crackling.ends;
+
+    expect(starLight(changing, firstOf(changing), 0.1).color).toBe(0);
+    expect(starLight(changing, firstOf(changing), changing.life * firstOf(changing).ends * 0.7).color).toBe(1);
+    expect(Math.max(...strobeGlows)).toBeGreaterThan(5 * Math.min(...strobeGlows));
+    expect(Math.min(...strobeGlows)).toBeGreaterThan(0);
+    expect(starLight(crackle, crackling, itsEnd - 0.03)).toEqual({ glow: 1, color: 1 });
+    expect(starLight(crackle, crackling, itsEnd - 0.3).color).toBe(0);
+    expect(starLight(crackle, crackling, itsEnd - 0.3).glow).toBeLessThan(0.6);
+    expect(starLight(crackle, crackling, itsEnd).glow).toBe(0);
+    expect(new Set(starsOf(crackle).map((star) => star.ends.toFixed(2))).size).toBeGreaterThan(20);
+  });
+
+  it('las chispas se abren hasta su radio y caen parejo; las del sauce caen mucho más y dejan una estela más larga', () => {
+    const [peony, willow] = [oneOf('peony'), oneOf('willow')];
+    const fallIn = (burst: Burst, since: number) => burstMotion(burst, since).fall / burst.radius;
+
+    expect(burstMotion(peony, 0)).toEqual({ open: 0, fall: 0 });
+    expect(burstMotion(peony, 0.3).open).toBeGreaterThan(0.5);
+    expect(burstMotion(peony, peony.life).open).toBeLessThanOrEqual(1);
+    expect(fallIn(peony, 1.5) - fallIn(peony, 1)).toBeCloseTo(fallIn(peony, 1.6) - fallIn(peony, 1.1), 2);
+    expect(fallIn(willow, 2)).toBeGreaterThan(3 * fallIn(peony, 2));
+    expect(trailOf(willow).points * trailOf(willow).step).toBeGreaterThan(5 * trailOf(peony).points * trailOf(peony).step);
+    expect(willow.life).toBeGreaterThan(1.5 * peony.life);
+    expect(willow.colors).toHaveLength(1);
   });
 });

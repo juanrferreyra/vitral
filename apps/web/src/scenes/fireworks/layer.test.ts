@@ -57,4 +57,26 @@ describe('toques en los fuegos artificiales', () => {
     expect(extra.find((sound) => sound.kind === 'launch')?.time).toBe(tapAt);
     expect(new Set(withTap.map((sound) => `${sound.kind}:${sound.time}`)).size).toBe(withTap.length);
   });
+
+  it('el estruendo llega un poco después de la explosión, más grave si es grande, y las que crepitan suman su chisporroteo', () => {
+    const layer = sceneLayer(sceneContent('fireworks', row, 42, ownerOfEachQuad))!;
+    const sounds = Array.from({ length: 1200 }, (_, k) => layer.audio!.events!(k * 0.25, (k + 1) * 0.25)).flat();
+    const booms = sounds.filter((sound) => sound.kind === 'boom');
+    const launches = sounds.filter((sound) => sound.kind === 'launch');
+    const crackles = sounds.filter((sound) => sound.kind === 'crackle');
+    const pitches = booms.map((boom) => boom.pitch!);
+    const frame = (time: number) => layer.update?.({ time, pixelWidth: 640, pixelHeight: 360 });
+
+    expect(booms.length).toBeGreaterThan(100);
+    expect(crackles.length).toBeGreaterThan(5);
+    expect(crackles.length).toBeLessThan(booms.length / 4);
+    crackles.forEach((crackle) => expect(booms.some((boom) => boom.at.x === crackle.at.x && boom.at.y === crackle.at.y && crackle.time - boom.time > 1 && crackle.time - boom.time < 1.5)).toBe(true));
+    expect(Math.abs(booms.length - launches.length)).toBeLessThan(4);
+    expect(Math.min(...pitches)).toBeGreaterThan(0.85);
+    expect(Math.max(...pitches)).toBeLessThan(1.1);
+    expect(Math.max(...pitches) - Math.min(...pitches)).toBeGreaterThan(0.1);
+    expect(layer.interaction!.aims).toBe(true);
+    expect(() => [-2, 0, 11.1, 44, 3600].forEach(frame)).not.toThrow();
+    layer.dispose();
+  });
 });
