@@ -5,6 +5,7 @@ import type { SoundEvent } from '../../audio/cues';
 import { colorFor } from '../../lib/device';
 import type { Layer } from '../../render/warpedRenderer';
 import { sceneBuilder } from '../draw';
+import { groundItems, groundMesh } from './ground';
 import { buildRoute, CYCLE, lengthAt, PENDING, SEG } from './route';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
@@ -69,6 +70,7 @@ export function snakeLayer(content: SceneContent): Layer | null {
   const route = buildRoute({ screens: content.screens, seed: content.seed, owners, scale }, content.path.closed);
   const { root, add, dispose } = sceneBuilder();
   let taps: SceneTap[] = [];
+  const ground = add(root, groundMesh(groundItems(content.screens, content.seed, scale)));
 
   const positions = new Float32Array(CAPACITY * 3);
   const colors = new Float32Array(CAPACITY * 3);
@@ -137,7 +139,7 @@ export function snakeLayer(content: SceneContent): Layer | null {
   return {
     object: root,
     animated: true,
-    background: '#0a1a10',
+    background: '#1d160d',
     interaction: {
       setTaps(next) {
         taps = next;
@@ -156,6 +158,7 @@ export function snakeLayer(content: SceneContent): Layer | null {
     },
     update({ time, pixelWidth, pixelHeight }) {
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
+      ground.material.uniforms.uTime!.value = time;
       const t = Math.max(0, time);
       used = 0;
       // Al hundirse y al volver a salir se achica todo junto, frutas incluidas: las del turno que cierra ya no cuentan.
