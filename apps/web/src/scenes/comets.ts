@@ -17,6 +17,10 @@ export interface Comet {
   id: string;
   /** Fracción del camino (0..1) donde va la cabeza; en un camino cerrado puede pasar de 1 (se toma módulo 1). */
   u: number;
+  /** Cuánto más grande (o más chico) que uno común. */
+  size: number;
+  /** En qué intervalo salió. */
+  slot: number;
 }
 
 /**
@@ -34,8 +38,9 @@ export function cometsAt(time: number, { seed, closed, length, scale }: CometOpt
     const random = seededRandom(seed * 7919 + slot * 104729 + 13);
     const launch = slot * SLOT_SECONDS + 1.5 + random() * (SLOT_SECONDS - 3);
     const start = closed ? random() : 0;
+    const size = 0.7 + random() * 0.8;
     const flown = (time - launch) / duration;
-    if (flown >= 0 && flown <= 1) comets.push({ id: `comet${slot}`, u: start + flown });
+    if (flown >= 0 && flown <= 1) comets.push({ id: `comet${slot}`, u: start + flown, size, slot });
   }
   return comets;
 }

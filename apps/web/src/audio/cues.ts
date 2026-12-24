@@ -1,6 +1,6 @@
 import { invert, project, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 
-export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble';
+export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble' | 'bell' | 'shoal' | 'swirl' | 'glint' | 'burst' | 'current';
 
 /** Algo que suena en un instante y un lugar del lienzo (segundos de reproducción). */
 export interface SoundEvent {
@@ -32,13 +32,14 @@ export interface SoundLoop {
   /** Volumen, de 0 a 1. */
   level: number;
   /** Motor: vueltas (0 regulando, 1 al corte), cuánto pisa el acelerador (0 a 1) y cuánto chillan las gomas (0 a 1). */
+  /** Fondo del río: `load` es cuánto se abre (0 a 1). Carga de un toque: `rate` es cuánto juntó y `load` cuánto se arrastró. */
   rate?: number;
   load?: number;
   squeal?: number;
   /** Afinación propia (1 = la de la receta). */
   pitch?: number;
 }
-export type LoopKind = 'engine' | 'crowd';
+export type LoopKind = 'engine' | 'crowd' | 'drone' | 'charge';
 
 /** Un sonido continuo tal como lo oye esta pantalla en este cuadro. */
 export interface LoopState {

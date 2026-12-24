@@ -209,7 +209,97 @@ const LOOPS: Record<LoopState['kind'], (ctx: AudioContext, destination: AudioNod
       stop: base.stop,
     };
   },
+  /**
+   * Fondo del Río de Luz: un acorde sin tercera (fundamental, quinta, octava y novena) que no dice si es alegre o
+   * triste, con cada nota doblada apenas desafinada para que respire, un grave por debajo y aire por arriba. Al
+   * cambiar de acorde se desliza despacio en vez de saltar.
+   */
+  drone(ctx, destination, noise, now) {
+    const base = loopBase(ctx, destination);
+    const tone = ctx.createBiquadFilter();
+    const air = ctx.createBiquadFilter();
+    const breath = ctx.createGain();
+    tone.type = 'lowpass';
+    tone.frequency.value = 500;
+    tone.Q.value = 0.8;
+    air.type = 'bandpass';
+    air.Q.value = 1.6;
+    breath.gain.value = 0.05;
+    tone.connect(base.out);
+    base.start(noiseSource(ctx, noise), now).connect(air).connect(breath).connect(base.out);
+    const voices = ([[0.5, 0, 'sine', 0.5], [1, -5, 'triangle', 0.3], [1, 6, 'sawtooth', 0.05], [1.5, 4, 'sine', 0.22], [2, -7, 'triangle', 0.14], [2.25, 3, 'sine', 0.1]] as const).map(
+      ([ratio, cents, type, level]) => {
+        const voice = base.start(ctx.createOscillator(), now);
+        const gain = ctx.createGain();
+        voice.type = type;
+        voice.detune.value = cents;
+        gain.gain.value = level;
+        voice.connect(gain).connect(tone);
+        return { voice, ratio };
+      },
+    );
+    // Dos vaivenes lentos y desparejos mueven el filtro y el aire: nunca suena dos veces igual.
+    for (const [rate, amount, target] of [[0.071, 160, tone.frequency], [0.113, 0.03, breath.gain], [0.047, 300, air.frequency]] as const) {
+      const sway = base.start(ctx.createOscillator(), now);
+      const by = ctx.createGain();
+      sway.frequency.value = rate;
+      by.gain.value = amount;
+      sway.connect(by).connect(target);
+    }
+    let started = false;
+    return {
+      update(state, at) {
+        const root = DRONE_ROOT * state.pitch;
+        // La primera vez arranca afinado; después cada cambio de acorde tarda un par de segundos en llegar.
+        for (const { voice, ratio } of voices) started ? voice.frequency.setTargetAtTime(root * ratio, at, 1.2) : voice.frequency.setValueAtTime(root * ratio, at);
+        started = true;
+        tone.frequency.setTargetAtTime(420 + 900 * state.load, at, 0.8);
+        air.frequency.setTargetAtTime(root * 8, at, 1.2);
+        base.level(0.16 * state.level, state.pan, at);
+      },
+      stop: base.stop,
+    };
+  },
+  /** La luz que se junta bajo el dedo: un tono que sube y se abre mientras se mantiene apretado, con un soplido si se arrastra. */
+  charge(ctx, destination, noise, now) {
+    const base = loopBase(ctx, destination);
+    const sweep = ctx.createBiquadFilter();
+    const wind = ctx.createGain();
+    const hum = ctx.createGain();
+    sweep.type = 'bandpass';
+    sweep.Q.value = 2.5;
+    wind.gain.value = 0;
+    hum.gain.value = 0;
+    base.start(noiseSource(ctx, noise), now).connect(sweep).connect(wind).connect(base.out);
+    const voices = [1, 1.5, 2.01].map((ratio) => {
+      const voice = base.start(ctx.createOscillator(), now);
+      voice.type = 'sine';
+      voice.connect(hum);
+      return { voice, ratio };
+    });
+    hum.connect(base.out);
+    let started = false;
+    return {
+      update(state, at) {
+        for (const { voice, ratio } of voices) {
+          const frequency = 110 * 2 ** (1.5 * state.rate) * ratio * state.pitch;
+          started ? voice.frequency.setTargetAtTime(frequency, at, GLIDE) : voice.frequency.setValueAtTime(frequency, at);
+        }
+        started = true;
+        hum.gain.setTargetAtTime(0.03 + 0.06 * state.rate, at, GLIDE);
+        sweep.frequency.setTargetAtTime(500 + 2600 * state.load, at, GLIDE);
+        wind.gain.setTargetAtTime(0.25 * state.load, at, GLIDE);
+        base.level(state.level, state.pan, at);
+      },
+      stop: base.stop,
+    };
+  },
 };
+
+/** Fundamental del fondo del río en el acorde más grave (Hz): un La. */
+const DRONE_ROOT = 55;
+/** Nota base de los toques del río (Hz): la afinación de cada uno la multiplica. */
+const RIVER_NOTE = 220;
 
 /** Lo más que dura un sonido (s): el trueno, que retumba un rato largo. */
 const LONGEST = 8;
@@ -279,13 +369,14 @@ class Voice {
 const NOTE = (semitones: number) => 440 * 2 ** (semitones / 12);
 
 const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => void> = {
-  /** Cometa: un barrido de aire que se acerca, un golpe grave al pasar y un brillo que se apaga. */
-  comet(v, when) {
-    v.hiss(when, 2, 'bandpass', [[0, 250], [0.55, 2600], [1.8, 500]], 1.4, v.envelope(when, 0.55, 0.5, 1.9));
-    v.tone('sine', when + 0.35, 2, [[0, 75], [1.6, 32]], v.envelope(when + 0.35, 0.8, 0.02, 2));
-    for (const [i, semitones] of [19, 24, 28, 31].entries()) {
-      const start = when + 0.3 + i * 0.07;
-      v.tone('sine', start, 2.6, [[0, NOTE(semitones) * (1 + (i - 1.5) * 0.002)]], v.envelope(start, 0.05, 0.25, 2.6));
+  /** Cometa: aire que se acerca, un grave que pasa por debajo y un acorde de cristal que queda flotando, afinado a su nota. */
+  comet(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    v.hiss(when, 2.6, 'bandpass', [[0, 220], [0.7, 2200], [2.4, 380]], 1.6, v.shaped(when, [[0, 0], [0.6, 0.4], [2.6, 0]]));
+    v.tone('sine', when + 0.35, 2.4, [[0, note / 2], [2.2, note / 4]], v.envelope(when + 0.35, 0.6, 0.05, 2.3));
+    for (const [i, ratio] of [2, 3, 4, 6].entries()) {
+      const start = when + 0.4 + i * 0.09;
+      v.tone('sine', start, 3.4, [[0, note * ratio * (1 + (i - 1.5) * 0.003)]], v.envelope(start, 0.045, 0.3, 3.4));
     }
   },
   hop(v, when) {
@@ -374,10 +465,56 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
       v.hiss(start, 0.02, 'highpass', [[0, 3000 + Math.random() * 3000]], 1, v.envelope(start, 0.07 + 0.13 * Math.random(), 0.001, 0.018));
     }
   },
-  /** Ola de color en el río: un acorde suave que sube, con un soplido de agua. */
-  wave(v, when) {
-    for (const [k, note] of [0, 4, 7].entries()) v.tone('sine', when + k * 0.06, 1.2, [[0, NOTE(note - 12)], [0.8, NOTE(note)]], v.envelope(when + k * 0.06, 0.18, 0.15, 1.0));
-    v.hiss(when, 1.4, 'bandpass', [[0, 500], [1.2, 1800]], 1.5, v.envelope(when, 0.25, 0.3, 1.1));
+  /** Ola del río: la nota y su quinta entran despacio, como un coro lejano, con un soplido que se abre. */
+  wave(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    for (const [ratio, level] of [[1, 0.16], [1.003, 0.12], [1.5, 0.09], [2, 0.05]] as const) v.tone('sine', when, 3.2, [[0, note * ratio]], v.shaped(when, [[0, 0], [0.5, level], [3.2, 0]]));
+    v.hiss(when, 2.4, 'bandpass', [[0, 400], [1.6, 1700]], 1.4, v.shaped(when, [[0, 0], [0.6, 0.12], [2.4, 0]]));
+  },
+  /** Anillo: una campana, con sus parciales que no son múltiplos justos y se apagan cada uno a su tiempo. */
+  bell(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    for (const [ratio, level, length] of [[1, 0.2, 4], [2.76, 0.1, 2.6], [5.4, 0.06, 1.5], [8.93, 0.03, 0.8]] as const) v.tone('sine', when, length, [[0, note * ratio]], v.envelope(when, level, 0.004, length));
+    v.tone('sine', when, 4, [[0, note * 1.004]], v.envelope(when, 0.1, 0.02, 4));
+  },
+  /** Cardumen: un arpa que sube por la escala desde la nota, cada cuerda un poco más suave. */
+  shoal(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    for (const [i, semitones] of [0, 3, 7, 10, 12, 15, 19].entries()) {
+      const start = when + i * 0.075;
+      const string = note * 2 ** (semitones / 12);
+      v.tone('triangle', start, 1.6, [[0, string]], v.envelope(start, 0.14 - i * 0.012, 0.004, 1.6));
+      v.tone('sine', start, 0.5, [[0, string * 2]], v.envelope(start, 0.04, 0.003, 0.5));
+    }
+  },
+  /** Remolino: un cuenco frotado, dos notas casi iguales que baten y un tono que se enrosca hacia abajo y vuelve. */
+  swirl(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    for (const [ratio, level] of [[1, 0.17], [1.007, 0.15], [2.71, 0.04]] as const) {
+      v.tone('sine', when, 3.6, [[0, note * ratio], [1.3, note * ratio * 0.94], [2.6, note * ratio]], v.shaped(when, [[0, 0], [0.25, level], [3.6, 0]]));
+    }
+    v.hiss(when, 3, 'bandpass', [[0, 900], [1.3, 300], [2.6, 1100]], 4, v.shaped(when, [[0, 0], [0.4, 0.1], [3, 0]]));
+  },
+  /** Destello: un chispazo de vidrio que sale disparado hacia arriba y deja un brillo. */
+  glint(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    v.tone('sine', when, 0.5, [[0, note * 2], [0.35, note * 8]], v.envelope(when, 0.14, 0.005, 0.5));
+    v.hiss(when, 0.6, 'highpass', [[0, 3000], [0.5, 7000]], 0.7, v.envelope(when, 0.1, 0.01, 0.6));
+    for (const [i, ratio] of [4, 6, 8].entries()) v.tone('sine', when + 0.25 + i * 0.05, 2, [[0, note * ratio]], v.envelope(when + 0.25 + i * 0.05, 0.035, 0.02, 2));
+  },
+  /** Estallido de un toque largo: un golpe grave que empuja el aire y un acorde abierto que queda sonando. */
+  burst(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    v.tone('sine', when, 1.6, [[0, 90], [1.2, 32]], v.envelope(when, 0.7, 0.01, 1.6));
+    v.hiss(when, 1.8, 'lowpass', [[0, 2400], [1.5, 180]], 0.7, v.envelope(when, 0.35, 0.01, 1.8));
+    for (const [ratio, level] of [[0.5, 0.14], [0.75, 0.1], [1, 0.12], [1.5, 0.08], [2.25, 0.04]] as const) v.tone('sine', when, 4.5, [[0, note * ratio]], v.shaped(when, [[0, 0], [0.08, level], [4.5, 0]]));
+  },
+  /** Corriente de un arrastre: una ráfaga que barre y una nota que se desliza una octava con ella. */
+  current(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    v.hiss(when, 2.2, 'bandpass', [[0, 300], [1.1, 2600], [2.2, 700]], 2.2, v.shaped(when, [[0, 0], [0.35, 0.4], [2.2, 0]]));
+    v.tone('sine', when, 2.2, [[0, note / 2], [1.4, note]], v.shaped(when, [[0, 0], [0.3, 0.14], [2.2, 0]]));
+    v.tone('triangle', when, 2.2, [[0, note * 0.75], [1.4, note * 1.5]], v.shaped(when, [[0, 0], [0.4, 0.06], [2.2, 0]]));
   },
   /** Mordisco de la serpiente: un "ñam" corto, dos golpecitos que bajan. */
   chomp(v, when) {
