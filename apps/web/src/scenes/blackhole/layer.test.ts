@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_DEVICES_PER_ROOM } from '@vitral/shared/protocol';
 import { sceneContent } from '../../director/framing';
-import { cameraFor, HOLD_FULL, lifetimeOf, plainFraming, TAP_MASS, zoomed, zoomFor } from './well';
+import { cameraFor, HOLD_FULL, lifetimeOf, placeHole, plainFraming, TAP_MASS, zoomed, zoomFor } from './well';
 import { sceneLayer } from '../index';
 import { CATCH_UP, SETTLE_MS } from './index';
 import { STEP } from './planets';
@@ -74,6 +74,16 @@ describe('capa del agujero negro', () => {
       const firstSphere = () => Array.from(((layer.object.children[4] as THREE.Mesh).geometry.attributes.aSphere!.array as Float32Array).slice(0, 3));
       return { layer, frame, dents, sheetOf, firstSphere };
     };
+
+    it('el disco del agujero queda caído al fondo de su embudo, en el medio de su pantalla', () => {
+      const { layer, frame } = build();
+      const hole = placeHole(screens, sceneContent('blackhole', screens, 7).scale, cameraFor(screens));
+      frame(10);
+      const discSeen = ((layer.object.children[2] as THREE.Mesh).material as THREE.ShaderMaterial).uniforms.uSeen!.value as THREE.Vector2;
+      layer.dispose();
+
+      expect(Math.hypot(discSeen.x - hole.throat.x, discSeen.y - hole.throat.y)).toBeLessThan(0.01);
+    });
 
     it('con el encuadre de arranque la escena se ve tal cual', () => {
       const { layer } = build();
@@ -504,6 +514,18 @@ describe('capa del agujero negro', () => {
       sunkLater.layer.dispose();
     });
 
+    it('cerca del agujero, donde la malla ya está hundida, la masa aparece igual bajo el dedo', () => {
+      const { layer, frame, spheres } = build();
+      const hole = placeHole(screens, sceneContent('blackhole', screens, 7).scale, cameraFor(screens));
+      const nearHole = { x: hole.throat.x + 0.03, y: hole.throat.y - 0.02 };
+      layer.interaction!.setTaps([{ device: owners[hole.screen]!, at: 20, gesture: { from: nearHole, to: nearHole, hold: 2 } }]);
+      frame(20.001);
+      const [seenX, seenY, radius] = spheres()[0]!;
+      layer.dispose();
+
+      expect(Math.hypot(seenX! - nearHole.x, seenY! + 0.8 * radius! - nearHole.y)).toBeLessThan(2e-3);
+    });
+
     it('una masa aparece en el punto tocado y cae con la malla sin cambiar de tamaño', () => {
       const { layer, frame, spheres } = build();
       layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from: finger, to: finger, hold: 2 } }]);
@@ -532,8 +554,8 @@ describe('capa del agujero negro', () => {
 
     it('un saltito atrás del reloj no hace rehacer un vuelo largo', () => {
       const { layer, frame, spheres } = build();
-      const from = { x: 0.1, y: 0.36 };
-      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from, to: { x: 0.12, y: 0.34 }, hold: 1.5 } }]);
+      const from = { x: 0.1, y: 0.4 };
+      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from, to: { x: 0.13, y: 0.4 }, hold: 1.5 } }]);
       for (let t = 20; t <= 85; t += 0.5) frame(t);
       const before = spheres();
       frame(84.98);

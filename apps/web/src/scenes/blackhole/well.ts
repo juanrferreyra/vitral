@@ -20,11 +20,6 @@ export const HOLE: Profile = { depth: 1.1, core: 0.45, reach: 3 };
 /** Radio del horizonte relativo a la escala, y hasta dónde llega el disco de acreción, en radios de horizonte. */
 export const HORIZON = 0.1;
 export const DISC_EDGE = 4.2;
-/**
- * A qué fracción de la hondura del embudo se dibuja el disco. El fondo de verdad queda tapado por el borde de adelante,
- * como en un tazón mirado de costado; un poco más arriba, el disco se ve dentro de la boca del embudo.
- */
-export const DISC_LEVEL = 0.55;
 
 /**
  * Una masa quieta sobre la malla (en coordenadas de la malla): aparece en `born` y se evapora en `life` segundos
@@ -327,15 +322,56 @@ export function isLaunch(gesture: TapGesture, scale: number): boolean {
   return dx * dx + dy * dy >= DRAG_MIN * DRAG_MIN * scale * scale;
 }
 
+/** Cuánto está hundida la malla en cada punto, tal como se dibuja, y lo más que puede estarlo. */
+export interface Ground {
+  depthAt: (p: Vec2) => number;
+  most: number;
+}
+export const FLAT: Ground = { depthAt: () => 0, most: 0 };
+
+/** Pasos con que se baja buscando dónde el rayo del dedo toca la malla, y mitades con que después se afina. */
+const TOUCH_MARCH = 64;
+const TOUCH_HALVINGS = 30;
+
+/**
+ * Punto de la malla que se ve en `seen` cuando la malla ya está hundida según `ground`, o null si ahí se ve el cielo.
+ * Cerca del agujero la malla está muy corrida hacia abajo: buscando el punto en la malla lisa, lo que se pone aparece
+ * bastante más abajo del dedo. El rayo del dedo puede cruzar la malla más de una vez (el borde de adelante de un embudo
+ * tapa su pared del fondo): se baja de a pasos hasta el primer cruce, el que se ve, y ahí se afina por mitades. Siempre
+ * la misma cantidad de vueltas y solo con sumas, productos y raíces: da lo mismo en todas las pantallas.
+ */
+export function touchedOn(camera: Camera, seen: Vec2, ground: Ground): Vec2 | null {
+  const flat = toSheet(camera, seen, 0);
+  if (!flat || !(ground.most > 0)) return flat;
+  // A la hondura `depth` el rayo pasa por encima de la malla mientras ahí la malla esté más hundida que eso.
+  const above = (depth: number) => ground.depthAt(toSheet(camera, seen, depth)!) > depth;
+  let [over, under] = [0, ground.most];
+  for (let step = 1; step <= TOUCH_MARCH; step++) {
+    const depth = (ground.most * step) / TOUCH_MARCH;
+    if (!above(depth)) {
+      under = depth;
+      break;
+    }
+    over = depth;
+  }
+  for (let halving = 0; halving < TOUCH_HALVINGS; halving++) {
+    const middle = (over + under) / 2;
+    if (above(middle)) over = middle;
+    else under = middle;
+  }
+  return toSheet(camera, seen, (over + under) / 2);
+}
+
 /**
  * Pozo que deja un toque mantenido: su centro es el punto de la malla que se tocó y empieza a hundirse cuando el toque hace
  * efecto. Null si el toque no trae gesto, lanza un planeta o cayó del otro lado del horizonte. `unit` es lo que mide
  * una pantalla típica sobre la malla: una masa mide lo mismo en toda la malla, así que lejos se ve chica. Si midiera
  * según dónde se tocó, cerca del horizonte, donde un dedo tapa una enormidad de malla, saldría gigante.
+ * `ground` es cómo está hundida la malla en ese momento por lo que no depende de otros toques.
  */
-export function tapWell(tap: SceneTap, scale: number, camera: Camera, unit: number): Well | null {
-  // El centro es el punto de la malla lisa que se tocó: desde ahí todo cae hacia abajo según la masa.
-  const center = tap.gesture && toSheet(camera, tap.gesture.from, 0);
+export function tapWell(tap: SceneTap, scale: number, camera: Camera, unit: number, ground: Ground = FLAT): Well | null {
+  // El centro es el punto de la malla que se tocó: desde ahí todo cae hacia abajo según la masa.
+  const center = tap.gesture && touchedOn(camera, tap.gesture.from, ground);
   if (!tap.gesture || isLaunch(tap.gesture, scale) || !center) return null;
   const mass = tapMass(tap.gesture.hold);
   return { center, mass, unit, born: tap.at, life: lifetimeOf(mass), profile: STAR };
@@ -399,7 +435,7 @@ const DISC_ROOM = 0.5;
 
 /**
  * El agujero negro no se va nunca, y la malla se hunde a su alrededor, también en las vecinas. Visto desde la cámara,
- * el embudo baja: el centro se pone más al fondo para que el disco, dentro del embudo, caiga justo en el medio de la
+ * el embudo baja: el centro se pone más al fondo para que el disco, caído al fondo del embudo, quede justo en el medio de la
  * pantalla más grande. En una pantalla angosta el disco se achica para entrar entero.
  */
 export function placeHole(screens: Vec2[][], scale: number, camera: Camera): Hole {
@@ -410,7 +446,7 @@ export function placeHole(screens: Vec2[][], scale: number, camera: Camera): Hol
   const horizon = Math.min(HORIZON * scale, (DISC_ROOM * halfSide) / DISC_EDGE);
   const throat = centerOf(quad);
   const unit = scale * stretchAt(camera, throat);
-  const center = toSheet(camera, throat, HOLE.depth * unit * DISC_LEVEL)!;
+  const center = toSheet(camera, throat, HOLE.depth * unit)!;
   return { screen: chosen, throat, horizon, well: { center, mass: 1, unit, born: -GROW, life: Infinity, profile: HOLE } };
 }
 

@@ -10,7 +10,6 @@ import {
   depthOf,
   DISC_EDGE,
   DISC_LEAN,
-  DISC_LEVEL,
   discFrame,
   FALL_TIME,
   GROW,
@@ -33,6 +32,7 @@ import {
   tapMass,
   tapWell,
   toSheet,
+  touchedOn,
   toWall,
   enclosingCircle,
   viewBounds,
@@ -63,7 +63,7 @@ const star = (mass: number, center: Vec2, born = 0, unit = SCALE): Well => ({ ce
 const length = (v: Vec2) => Math.hypot(v.x, v.y);
 
 describe('agujero negro', () => {
-  it('queda en la pantalla más grande y, sin otras masas cerca, su disco se ve dentro del embudo en el medio de esa pantalla', () => {
+  it('queda en la pantalla más grande y, sin otras masas cerca, su disco cae al fondo del embudo en el medio de esa pantalla', () => {
     const hole = placeHole(row, SCALE, camera);
     const shuffled = placeHole([row[4]!, row[2]!, row[0]!, row[1]!, row[3]!], SCALE, camera);
     const tablet = row[2]!;
@@ -72,7 +72,7 @@ describe('agujero negro', () => {
 
     expect(hole.screen).toBe(2);
     expect(hole.throat).toEqual(centerOf(tablet));
-    expect(distance(toWall(camera, hole.well.center, bottom * DISC_LEVEL), hole.throat)).toBeLessThan(1e-9);
+    expect(distance(toWall(camera, hole.well.center, bottom), hole.throat)).toBeLessThan(1e-9);
     expect(restSeen.y).toBeLessThan(hole.throat.y);
     expect(shuffled.well.center).toEqual(hole.well.center);
   });
@@ -282,6 +282,42 @@ describe('masas que se suman manteniendo apretado', () => {
     expect(tapMass(HOLD_FULL * 4)).toBe(TAP_MASS.most);
   });
 
+  it('sobre malla ya hundida, el centro es el punto que se ve bajo el dedo y no el de la malla lisa', () => {
+    const hole = placeHole(row, SCALE, camera);
+    const holeDent = dentOf(hole.well, 0)!;
+    const sunkByHole = { depthAt: (p: Vec2) => depthAt([holeDent], p), most: holeDent.depth };
+    const nearHole = { x: hole.throat.x + 0.03, y: hole.throat.y - 0.02 };
+    const onSunkMesh = tapWell({ device: 9, at: 42.5, gesture: { from: nearHole, to: nearHole, hold: 1 } }, SCALE, camera, UNIT, sunkByHole)!;
+    const onFlatMesh = tapWell({ device: 9, at: 42.5, gesture: { from: nearHole, to: nearHole, hold: 1 } }, SCALE, camera, UNIT)!;
+
+    expect(distance(toWall(camera, onSunkMesh.center, sunkByHole.depthAt(onSunkMesh.center)), nearHole)).toBeLessThan(1e-9);
+    expect(distance(toWall(camera, onFlatMesh.center, sunkByHole.depthAt(onFlatMesh.center)), nearHole)).toBeGreaterThan(0.005);
+    expect(touchedOn(camera, { x: nearHole.x, y: camera.horizon - 0.01 }, sunkByHole)).toBeNull();
+  });
+
+  it('en todo el embudo da con el punto que se ve, también donde el borde de adelante tapa la pared del fondo', () => {
+    const hole = placeHole(row, SCALE, camera);
+    const holeDent = dentOf(hole.well, 0)!;
+    const sunkByHole = { depthAt: (p: Vec2) => depthAt([holeDent], p), most: holeDent.depth };
+    const fingers = Array.from({ length: 31 * 31 }, (_, index) => ({ x: hole.throat.x - 0.3 + (index % 31) * 0.02, y: hole.throat.y - 0.3 + Math.floor(index / 31) * 0.02 }));
+    const offBy = fingers.map((seen) => {
+      const touched = touchedOn(camera, seen, sunkByHole)!;
+      return distance(toWall(camera, touched, sunkByHole.depthAt(touched)), seen);
+    });
+    const firstCrossing = (seen: Vec2) => {
+      const fineSteps = 4000;
+      for (let step = 1; step <= fineSteps; step++) {
+        const depth = (sunkByHole.most * step) / fineSteps;
+        if (sunkByHole.depthAt(toSheet(camera, seen, depth)!) <= depth) return depth;
+      }
+      return sunkByHole.most;
+    };
+    const pastTheVisibleWall = fingers.map((seen) => sunkByHole.depthAt(touchedOn(camera, seen, sunkByHole)!) - firstCrossing(seen));
+
+    expect(Math.max(...offBy)).toBeLessThan(1e-9);
+    expect(Math.max(...pastTheVisibleWall)).toBeLessThan(1e-9);
+  });
+
   it('el centro del pozo es el punto de la malla que se tocó, empieza cuando el toque hace efecto y dura según su masa', () => {
     const quick = tapWell(tapAt(0.2), SCALE, camera, UNIT)!;
     const long = tapWell(tapAt(HOLD_FULL), SCALE, camera, UNIT)!;
@@ -402,7 +438,7 @@ describe('malla de cada pantalla', () => {
 
 describe('disco del agujero', () => {
   const hole = placeHole(row, SCALE, camera);
-  const frame = discFrame(camera, hole.well.center, HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
+  const frame = discFrame(camera, hole.well.center, HOLE.depth * hole.well.unit, hole.horizon);
   const piece = (radius: number, angle: number) => ({ radius, angle, glow: 1 });
 
   it('a lo ancho mide un radio de horizonte y hacia el fondo se ve achatado', () => {
@@ -415,7 +451,7 @@ describe('disco del agujero', () => {
   it('se ve igual de acostado por más que se hunda: más de costado que la malla lisa que lo rodea', () => {
     const [meshAcross, meshAway] = axesAt(camera, hole.well.center, 0);
     const meshFlatness = length(meshAway) / length(meshAcross);
-    const deeper = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
+    const deeper = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit, hole.horizon);
 
     expect(length(frame.away) / length(frame.across)).toBeCloseTo(DISC_LEAN * meshFlatness, 9);
     expect(length(deeper.away)).toBeCloseTo(length(frame.away), 12);

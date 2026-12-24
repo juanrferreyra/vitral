@@ -3,7 +3,7 @@ import type { Vec2 } from '@vitral/shared/geometry';
 import { TAP_WINDOWS } from '@vitral/shared/protocol';
 import { CAPTURE, fly, launchOf, lookOf, MAX_LAUNCH, PALETTE, PATTERNS, PLANET_LIFE, PLANET_SIZE, planetSize, slopeAt, startFlight, STEP, TRAIL_EVERY, TRAIL_MARKS, type Planet, type Sky } from './planets';
 import { FADE_TIME } from './index';
-import { cameraFor, depthAt, DRAG_MIN, GROW, HOLD_FULL, lifetimeOf, settledDepth, stretchAt, TAP_MASS, tapWell, toSheet, type Dent } from './well';
+import { cameraFor, depthAt, DRAG_MIN, GROW, HOLD_FULL, lifetimeOf, settledDepth, stretchAt, TAP_MASS, tapWell, toSheet, toWall, type Dent } from './well';
 
 const SCALE = 0.13;
 const star: Dent = { center: { x: 0.5, y: 0.4 }, depth: 0.08, core: 0.04, reach: 0.4 };
@@ -184,6 +184,17 @@ describe('lanzamiento', () => {
     const planet = launchOf(tap(draggedTo, 1), SCALE, camera)!;
 
     expect(planet.start).toEqual(toSheet(camera, pressedAt, 0));
+  });
+
+  it('sobre malla ya hundida sale del punto que se ve bajo el dedo, con la misma velocidad', () => {
+    const evenlySunk = { depthAt: () => 0.05, most: 0.08 };
+    const onFlatMesh = launchOf(tap(draggedTo, 1), SCALE, camera)!;
+    const onSunkMesh = launchOf(tap(draggedTo, 1), SCALE, camera, evenlySunk)!;
+    const startSeen = toWall(camera, onSunkMesh.start, 0.05);
+
+    expect(Math.hypot(startSeen.x - pressedAt.x, startSeen.y - pressedAt.y)).toBeLessThan(1e-9);
+    expect(onSunkMesh.start).not.toEqual(onFlatMesh.start);
+    expect(onSunkMesh.velocity).toEqual(onFlatMesh.velocity);
   });
 });
 

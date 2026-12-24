@@ -11,7 +11,6 @@ import {
   dentOf,
   depthAt,
   DISC_EDGE,
-  DISC_LEVEL,
   discFrame,
   enclosingCircle,
   GROW,
@@ -33,12 +32,14 @@ import {
   tapMass,
   tapWell,
   toSheet,
+  touchedOn,
   toWall,
   unzoomed,
   viewBounds,
   zoomFor,
   type Circle,
   type Dent,
+  type Ground,
   type Well,
 } from './well';
 
@@ -422,6 +423,16 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const deepest = deepestOf(screens, scale, camera, hole);
   const owners = content.owners ?? [];
   const autoAt = autoWells(screens, scale, seed, hole.screen, camera);
+  const holeDent = dentOf(hole.well, 0)!;
+  /**
+   * La malla al momento de un toque, hundida solo por el agujero y las masas que aparecen solas: salen de la semilla y
+   * del tiempo, así que todas las pantallas ubican el toque en el mismo punto. Las masas de otros toques no cuentan:
+   * dependerían unas de otras hacia atrás, y quien entra tarde a la sala ya no tiene los toques viejos.
+   */
+  const groundAt = (time: number): Ground => {
+    const dents = [holeDent, ...autoAt(time).flatMap((well) => dentOf(well, time) ?? [])];
+    return { depthAt: (p) => settledDepth(depthAt(dents, p), deepest), most: deepest };
+  };
   let taps: SceneTap[] = [];
   let tapped: { device: number; well: Well }[] = [];
   let press: Press | null = null;
@@ -488,7 +499,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   };
   // El disco se dibuja en un cuadrado que tiene que alcanzar para la elipse que se ve, torcida por la perspectiva; se
   // mide hundido de más, porque las masas que pasan cerca lo hunden y lo agrandan.
-  const sunk = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit * DISC_LEVEL, hole.horizon);
+  const sunk = discFrame(camera, hole.well.center, 3 * HOLE.depth * hole.well.unit, hole.horizon);
   const discSide = 2.2 * DISC_EDGE * Math.max(Math.hypot(sunk.across.x, sunk.away.x), Math.hypot(sunk.across.y, sunk.away.y));
 
   const uniforms = {
@@ -709,7 +720,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         tapped = next
           // No se puede comprobar que cayó en la pantalla de quien tocó: el punto viene sin el encuadre que tenía al tocar.
           .filter((tap) => owners.includes(tap.device))
-          .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera, unit) }))
+          .map((tap) => ({ device: tap.device, well: tapWell(tap, scale, camera, unit, groundAt(tap.at)) }))
           .filter((entry): entry is { device: number; well: Well } => entry.well !== null)
           .sort((a, b) => a.well.born - b.well.born);
         // Un toque nuevo anterior a lo ya simulado cambia la malla de ese momento: los vuelos se rehacen desde el principio.
@@ -720,7 +731,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         launched = next
           .filter((tap) => owners.includes(tap.device))
           .flatMap((tap) => {
-            const planet = launchOf(tap, scale, camera);
+            const planet = launchOf(tap, scale, camera, groundAt(tap.at));
             return planet ? [{ key: `${tap.device}:${tap.at}`, planet, skin: skinOf(tap.gesture!.from) }] : [];
           });
         for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
@@ -803,9 +814,9 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       });
       uniforms.uCount.value = alive.length + dimples.length;
 
-      // El disco va dentro del embudo, que también se mueve cuando pasan cerca otras masas.
+      // El disco va caído al fondo del embudo, como las masas, y el fondo se mueve cuando pasan cerca otras.
       const dents = [...alive.map(({ dent }) => dent), ...dimples];
-      const bottom = settledDepth(depthAt(dents, hole.well.center), deepest) * DISC_LEVEL;
+      const bottom = settledDepth(depthAt(dents, hole.well.center), deepest);
       const frame = discFrame(camera, hole.well.center, bottom, hole.horizon);
       const { across, away, seen } = frame;
       const det = across.x * away.y - away.x * across.y;
@@ -857,7 +868,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         const growing = press.hold === undefined && held < HOLD_FULL;
         const { from, to } = press;
         // Se muestra donde va a aparecer: sobre la malla en el punto tocado, hundida lo que ya esté ahí.
-        const under = toSheet(camera, press.from, 0);
+        const under = touchedOn(camera, press.from, groundAt(t));
         const at = under ? toWall(camera, under, settledDepth(depthAt(dents, under), deepest)) : press.from;
         if (isLaunch({ from, to, hold: held }, scale)) {
           // Un planeta: la esfera crece donde se apoyó el dedo y una flecha de puntos marca hacia dónde va a salir.
