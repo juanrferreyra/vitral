@@ -1,12 +1,14 @@
 import { invert, project, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 
-export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave';
+export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble';
 
 /** Algo que suena en un instante y un lugar del lienzo (segundos de reproducción). */
 export interface SoundEvent {
   kind: SoundKind;
   time: number;
   at: Vec2;
+  /** Afinación propia (1 = la de la receta): una explosión grande suena más grave que una chica. */
+  pitch?: number;
 }
 
 /** Algo que se mueve por el lienzo y suena cuando entra a una pantalla. `at` es null mientras no está en juego. */
@@ -82,7 +84,7 @@ export class SoundDirector {
     if (continuous) {
       for (const event of this.audio.events?.(from, time) ?? []) {
         const pan = this.panAt(event.at);
-        if (pan !== null) cues.push({ kind: event.kind, delay: event.time - time, pan });
+        if (pan !== null) cues.push({ kind: event.kind, delay: event.time - time, pan, ...(event.pitch === undefined ? {} : { pitch: event.pitch }) });
       }
     } else {
       this.inside.clear();

@@ -47,10 +47,13 @@ export function playCues(cues: Cue[]): void {
     panner.pan.value = cue.pan;
     panner.connect(output);
     RECIPES[cue.kind](new Voice(context, panner, noise!), when, cue.pitch ?? 1);
-    // Ningún sonido pasa de 3,2 s: después se suelta el paneo para que no queden nodos colgados.
-    setTimeout(() => panner.disconnect(), (when - context.currentTime + 4) * 1000);
+    // Ningún sonido pasa de LONGEST segundos: después se suelta el paneo para que no queden nodos colgados.
+    setTimeout(() => panner.disconnect(), (when - context.currentTime + LONGEST) * 1000);
   }
 }
+
+/** Lo más que dura un sonido (s): el trueno, que retumba un rato largo. */
+const LONGEST = 8;
 
 /** Ayudas para armar un sonido: cada nodo se conecta al paneo de la pantalla y se suelta solo al terminar. */
 class Voice {
@@ -66,6 +69,15 @@ class Voice {
     gain.gain.setValueAtTime(0.0001, when);
     gain.gain.exponentialRampToValueAtTime(peak, when + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, when + end);
+    gain.connect(this.destination);
+    return gain;
+  }
+
+  /** Ganancia que pasa por los puntos dados (segundos desde `when`, volumen), en línea recta entre uno y otro. */
+  shaped(when: number, points: [number, number][]): GainNode {
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(points[0]![1], when + points[0]![0]);
+    for (const [at, level] of points.slice(1)) gain.gain.linearRampToValueAtTime(level, when + at);
     gain.connect(this.destination);
     return gain;
   }
@@ -175,18 +187,29 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
     v.tone('square', when, 0.16, [[0, 520], [0.14, 130]], v.envelope(when, 0.12, 0.004, 0.15));
     v.tone('sine', when, 0.2, [[0, 160], [0.18, 60]], v.envelope(when, 0.5, 0.004, 0.18));
   },
-  /** Cohete que sale: un silbido que sube mientras se aleja. */
+  /** Cohete que sale: el golpe sordo del mortero y el soplido de la carcasa que sube. */
   launch(v, when) {
-    v.tone('sine', when, 1.2, [[0, 700], [1.1, 2400]], v.envelope(when, 0.07, 0.05, 1.15));
-    v.hiss(when, 1.1, 'bandpass', [[0, 1500], [1, 5000]], 3, v.envelope(when, 0.12, 0.03, 1.05));
+    v.tone('sine', when, 0.25, [[0, 120], [0.2, 45]], v.envelope(when, 0.8, 0.004, 0.22));
+    v.hiss(when, 0.18, 'lowpass', [[0, 900], [0.15, 200]], 0.7, v.envelope(when, 0.35, 0.003, 0.16));
+    v.hiss(when + 0.05, 1.1, 'bandpass', [[0, 700], [1, 2600]], 1.2, v.shaped(when + 0.05, [[0, 0], [0.15, 0.13], [0.7, 0.07], [1.1, 0]]));
   },
-  /** Explosión de un fuego artificial: un estruendo grave que retumba y un chisporroteo que se apaga. */
-  boom(v, when) {
-    v.tone('sine', when, 1.2, [[0, 85], [1, 30]], v.envelope(when, 1, 0.005, 1.15));
-    v.hiss(when, 1.4, 'lowpass', [[0, 3000], [1.2, 250]], 0.7, v.envelope(when, 0.8, 0.005, 1.35));
-    for (let k = 0; k < 8; k++) {
-      const start = when + 0.25 + k * 0.11;
-      v.hiss(start, 0.04, 'highpass', [[0, 4000]], 1, v.envelope(start, 0.12, 0.002, 0.035));
+  /**
+   * Explosión de un fuego artificial: un chasquido seco, el estruendo que se va poniendo grave y su eco contra los
+   * edificios. Todo ruido, sin notas: una nota que baja suena a láser, no a pólvora.
+   */
+  boom(v, when, pitch) {
+    v.hiss(when, 0.12, 'highpass', [[0, 1200]], 0.7, v.envelope(when, 0.9, 0.001, 0.1));
+    v.hiss(when, 1.6, 'lowpass', [[0, 1800 * pitch], [0.25, 420 * pitch], [1.5, 110 * pitch]], 0.9, v.envelope(when, 1, 0.003, 1.5));
+    v.tone('sine', when, 0.6, [[0, 70 * pitch], [0.5, 38 * pitch]], v.envelope(when, 0.8, 0.004, 0.55));
+    for (const [delay, level] of [[0.31, 0.5], [0.58, 0.32], [0.93, 0.18]] as const) {
+      v.hiss(when + delay, 0.9, 'lowpass', [[0, 500 * pitch], [0.8, 120 * pitch]], 0.8, v.envelope(when + delay, level, 0.02, 0.85));
+    }
+  },
+  /** Chisporroteo de las chispas que crepitan: muchos chasquidos cortitos, cada vez más espaciados. */
+  crackle(v, when) {
+    for (let k = 0; k < 28; k++) {
+      const start = when + Math.random() ** 1.3 * 1.3;
+      v.hiss(start, 0.02, 'highpass', [[0, 3000 + Math.random() * 3000]], 1, v.envelope(start, 0.07 + 0.13 * Math.random(), 0.001, 0.018));
     }
   },
   /** Ola de color en el río: un acorde suave que sube, con un soplido de agua. */
@@ -200,18 +223,46 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
     v.tone('triangle', when + 0.11, 0.12, [[0, 420], [0.12, 220]], v.envelope(when + 0.11, 0.45, 0.004, 0.11));
     v.hiss(when, 0.05, 'bandpass', [[0, 1800]], 2, v.envelope(when, 0.2, 0.002, 0.045));
   },
-  /** Chasquido del rayo: un crujido eléctrico agudo y cortito. */
+  /** Rayo que cae cerca: un chasquido seco y el aire que se rasga. */
   zap(v, when) {
-    for (let k = 0; k < 5; k++) {
-      const start = when + k * 0.025;
-      v.hiss(start, 0.05, 'highpass', [[0, 2500 + 1500 * k]], 1, v.envelope(start, 0.35 - k * 0.05, 0.001, 0.045));
-    }
+    v.hiss(when, 0.05, 'highpass', [[0, 3500]], 0.7, v.envelope(when, 0.5, 0.001, 0.04));
+    const tear: [number, number][] = [[0, 0.3]];
+    for (let k = 1; k <= 7; k++) tear.push([k * 0.03, k === 7 ? 0 : 0.3 * Math.random() * (1 - k / 7)]);
+    v.hiss(when + 0.02, 0.24, 'bandpass', [[0, 2600], [0.2, 900]], 0.8, v.shaped(when + 0.02, tear));
   },
-  /** Trueno: un estallido y un retumbar grave que se apaga despacio. */
-  thunder(v, when) {
-    v.hiss(when, 0.3, 'lowpass', [[0, 2400], [0.3, 600]], 0.8, v.envelope(when, 0.7, 0.003, 0.28));
-    v.hiss(when + 0.05, 2.6, 'lowpass', [[0, 420], [2.6, 90]], 1.2, v.envelope(when + 0.05, 0.9, 0.12, 2.4));
-    v.tone('sine', when, 2.2, [[0, 55], [2.2, 32]], v.envelope(when, 0.5, 0.08, 2.0));
+  /**
+   * Trueno: el estallido y después el retumbar, que no baja parejo sino en oleadas cada vez más flojas (el sonido de
+   * cada tramo del rayo llega a destiempo). Cada trueno sale distinto.
+   */
+  thunder(v, when, pitch) {
+    v.hiss(when, 0.25, 'lowpass', [[0, 3200], [0.22, 500]], 0.7, v.envelope(when, 0.8, 0.002, 0.22));
+    const peals: [number, number][] = [[0, 0], [0.08, 0.9]];
+    let [at, level] = [0.08, 0.9];
+    while (at < 4.2) {
+      at += 0.25 + Math.random() * 0.45;
+      level *= 0.62 + Math.random() * 0.3;
+      peals.push([at - 0.12, level * 0.45], [at, level]);
+    }
+    peals.push([at + 1.2, 0]);
+    v.hiss(when, at + 1.3, 'lowpass', [[0, 260 * pitch], [1, 170 * pitch], [at + 1.2, 70 * pitch]], 0.6, v.shaped(when, peals));
+    v.tone('sine', when, 2.5, [[0, 48 * pitch], [2.4, 30 * pitch]], v.shaped(when, [[0, 0], [0.1, 0.45], [0.9, 0.2], [2.4, 0]]));
+  },
+  /** Trueno lejano, de un relámpago entre nubes: solo el retumbar, apagado y sin estallido. */
+  rumble(v, when, pitch) {
+    const peals: [number, number][] = [[0, 0], [0.5, 0.9]];
+    let [at, level] = [0.5, 0.9];
+    while (at < 3.4) {
+      at += 0.3 + Math.random() * 0.5;
+      level *= 0.6 + Math.random() * 0.3;
+      peals.push([at - 0.15, level * 0.5], [at, level]);
+    }
+    peals.push([at + 1.2, 0]);
+    v.hiss(when, at + 1.3, 'lowpass', [[0, 170 * pitch], [at + 1.2, 70 * pitch]], 0.6, v.shaped(when, peals));
+  },
+  /** Lluvia: un tramo de ruido de agua que entra y sale de a poco, para encadenarlo con el siguiente sin que se note. */
+  rain(v, when) {
+    v.hiss(when, 2.7, 'highpass', [[0, 1800]], 0.5, v.shaped(when, [[0, 0], [0.7, 0.05], [2, 0.05], [2.7, 0]]));
+    v.hiss(when, 2.7, 'bandpass', [[0, 700]], 0.6, v.shaped(when, [[0, 0], [0.7, 0.035], [2, 0.035], [2.7, 0]]));
   },
   light(v, when) {
     v.tone('sine', when, 0.25, [[0, 660]], v.envelope(when, 0.3, 0.005, 0.22));
