@@ -55,4 +55,22 @@ describe('capa del rayo', () => {
     expect(zapsAfter).toBe(zaps + 1);
     expect(thundersAfter).toBe(thunders + 1);
   });
+
+  it('la lluvia suena en todas las pantallas, un tramo detrás de otro, y los relámpagos lejanos retumban bastante después', () => {
+    const layer = sceneLayer(sceneContent('lightning', row, 42, ownerOfEachQuad))!;
+    const sounds = layer.audio!.events!(0, 60);
+    const rain = sounds.filter((sound) => sound.kind === 'rain');
+    const rumbles = sounds.filter((sound) => sound.kind === 'rumble');
+    const inPieces = Array.from({ length: 240 }, (_, k) => layer.audio!.events!(k * 0.25, (k + 1) * 0.25)).flat();
+    layer.dispose();
+
+    expect(rain).toHaveLength(30 * row.length);
+    row.forEach((quad) => expect(rain.filter((sound) => insideQuad(quad, sound.at))).toHaveLength(30));
+    expect(new Set(rain.map((sound) => sound.time)).size).toBe(30);
+    expect(Math.min(...rain.map((sound) => sound.time))).toBeLessThan(0.1);
+    expect(rumbles.length).toBeGreaterThan(8);
+    rumbles.forEach((rumble) => expect(rumble.time).toBeGreaterThan(1.4));
+    expect(inPieces.length).toBe(sounds.length);
+    expect(new Set(sounds.filter((sound) => sound.kind === 'thunder').map((sound) => sound.pitch!.toFixed(2))).size).toBeGreaterThan(5);
+  });
 });

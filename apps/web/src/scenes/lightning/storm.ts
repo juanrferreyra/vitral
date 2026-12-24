@@ -4,9 +4,18 @@ import { seededRandom } from '../random';
 
 /** Cada tanto puede caer un rayo del programa. */
 const SLOT = 0.7;
-const CHANCE = 0.45;
-/** Cuánto se ve un rayo: destella, parpadea un par de veces y se apaga. */
-export const BOLT_LIFE = 0.55;
+const CHANCE = 0.26;
+/** Cuántos de esos caen de las nubes al suelo en vez de saltar entre pantallas. */
+const STRIKES = 0.5;
+/** Cuánto se ve un rayo: baja, destella, vuelve a descargar un par de veces y se apaga. */
+export const BOLT_LIFE = 0.65;
+/** Lo que tarda en bajar el trazo que abre el camino, antes del destello (s). */
+export const LEADER = 0.07;
+/** Relámpagos entre nubes, sin rayo: cada tanto uno ilumina un pedazo de cielo. Cuánto duran y cuántos puede haber. */
+const SHEET_SLOT = 1.3;
+const SHEET_CHANCE = 0.4;
+export const SHEET_LIFE = 0.5;
+export const MAX_SHEETS = Math.ceil(SHEET_LIFE / SHEET_SLOT + 1);
 /** Rayos de toque: uno por pantalla en cada tramo y no más que TAPS_PER_SLOT entre todas. */
 export const TAP_SLOT = 1.2;
 export const TAPS_PER_SLOT = 8;
@@ -16,11 +25,12 @@ export const MAX_BOLTS = Math.ceil(BOLT_LIFE / SLOT + 1) + TAPS_PER_SLOT * Math.
 const NEAREST = 2;
 /** Cuánto más allá del círculo que rodea su pantalla puede caer el punto tocado. */
 const TAP_MARGIN = 0.05;
-/** Cuántas veces se parte cada tramo del rayo a la mitad (2^n segmentos) y cuántas ramas salen. */
+/** Cuántas veces se parte cada tramo del rayo a la mitad (2^n segmentos), cuántas ramas salen y cuántas ramitas de cada una. */
 const DEPTH = 6;
-const BRANCHES = 3;
-/** Tramos de un rayo: el principal más las ramas. */
-export const BOLT_SEGMENTS = 2 ** DEPTH + BRANCHES * 2 ** (DEPTH - 2);
+const BRANCHES = 5;
+const TWIGS = 2;
+/** Puntos de un rayo: los del canal principal, sus ramas y sus ramitas. */
+export const BOLT_POINTS = 2 ** DEPTH + 1 + BRANCHES * (2 ** (DEPTH - 2) + 1) + BRANCHES * TWIGS * (2 ** (DEPTH - 3) + 1);
 
 export interface Bolt {
   /** Momento en que cae. */
@@ -32,6 +42,14 @@ export interface Bolt {
   seed: number;
   /** Quién lo lanzó tocando su pantalla, o null si cayó solo. */
   device: number | null;
+}
+
+/** Relámpago entre nubes: ilumina el cielo alrededor de `at` hasta `reach`, sin que se vea el rayo. */
+export interface Sheet {
+  start: number;
+  at: Vec2;
+  reach: number;
+  seed: number;
 }
 
 export interface StormOptions {
@@ -67,17 +85,20 @@ export function neighborPairs(screens: Vec2[][]): [number, number][] {
   return pairs;
 }
 
-/** Punto al azar dentro de una pantalla, lejos de los bordes. */
-function pointIn(quad: Vec2[], random: () => number): Vec2 {
-  const [u, v] = [0.2 + 0.6 * random(), 0.2 + 0.6 * random()];
+/** Punto de una pantalla: `u` de izquierda a derecha y `v` de arriba a abajo, de 0 a 1. */
+function pointAt(quad: Vec2[], u: number, v: number): Vec2 {
   const top = { x: quad[0]!.x + (quad[1]!.x - quad[0]!.x) * u, y: quad[0]!.y + (quad[1]!.y - quad[0]!.y) * u };
   const bottom = { x: quad[3]!.x + (quad[2]!.x - quad[3]!.x) * u, y: quad[3]!.y + (quad[2]!.y - quad[3]!.y) * u };
   return { x: top.x + (bottom.x - top.x) * v, y: top.y + (bottom.y - top.y) * v };
 }
 
+/** Punto al azar dentro de una pantalla, lejos de los bordes. */
+const pointIn = (quad: Vec2[], random: () => number): Vec2 => pointAt(quad, 0.2 + 0.6 * random(), 0.2 + 0.6 * random());
+
 /**
- * Tormenta: rayos que saltan entre pantallas vecinas, del programa que sale de la semilla (todas las pantallas arman
- * el mismo) y de los toques de los dueños de las pantallas, que salen del punto tocado hacia una vecina.
+ * Tormenta: rayos que caen de arriba abajo de una pantalla o saltan entre pantallas vecinas, y relámpagos entre nubes.
+ * El programa sale de la semilla (todas las pantallas arman el mismo); los toques de los dueños de las pantallas
+ * suman rayos que salen del punto tocado hacia una vecina.
  */
 export function buildStorm({ screens, seed, owners }: StormOptions) {
   const pairs = neighborPairs(screens);
@@ -102,9 +123,26 @@ export function buildStorm({ screens, seed, owners }: StormOptions) {
     const random = seededRandom(mix(seed, k));
     if (random() >= CHANCE) return [];
     const start = k * SLOT + random() * SLOT;
-    // Con una sola pantalla el rayo cruza la misma.
-    const [a, b] = single ? [0, 0] : pairs[Math.floor(random() * pairs.length)]!;
-    return [random() < 0.5 ? boltBetween(a, b, start, random, null) : boltBetween(b, a, start, random, null)];
+    // La mitad cae de las nubes al suelo, de arriba abajo de una pantalla; el resto salta entre pantallas vecinas.
+    if (single || random() < STRIKES) {
+      const screen = Math.floor(random() * screens.length);
+      const [from, to] = [pointAt(screens[screen]!, 0.15 + 0.7 * random(), 0.03 + 0.07 * random()), pointAt(screens[screen]!, 0.15 + 0.7 * random(), 0.88 + 0.08 * random())];
+      const upright = from.y <= to.y ? { from, to } : { from: to, to: from };
+      return [{ start, ...upright, screens: [screen, screen], seed: Math.floor(random() * 2 ** 31), device: null }];
+    }
+    const [a, b] = pairs[Math.floor(random() * pairs.length)]!;
+    const bolt = random() < 0.5 ? boltBetween(a, b, start, random, null) : boltBetween(b, a, start, random, null);
+    // Cae de arriba hacia abajo: el canal es más grueso de donde sale.
+    const flipped: Bolt = { ...bolt, from: bolt.to, to: bolt.from, screens: [bolt.screens[1], bolt.screens[0]] };
+    return [bolt.from.y <= bolt.to.y ? bolt : flipped];
+  };
+
+  const sizes = screens.map((quad) => Math.max(...quad.map((p) => distance(p, centerOf(quad)))));
+  const slotSheets = (k: number): Sheet[] => {
+    const random = seededRandom(mix(seed ^ 0x1b873593, k));
+    if (random() >= SHEET_CHANCE) return [];
+    const screen = Math.floor(random() * screens.length);
+    return [{ start: k * SHEET_SLOT + random() * SHEET_SLOT, at: pointIn(screens[screen]!, random), reach: sizes[screen]! * (0.5 + 0.6 * random()), seed: Math.floor(random() * 2 ** 31) }];
   };
 
   /** Toques que lanzan un rayo: el primero de cada pantalla en su tramo, hasta llenar el tramo. */
@@ -136,6 +174,8 @@ export function buildStorm({ screens, seed, owners }: StormOptions) {
 
   const storm = {
     pairs,
+    /** El medio de cada pantalla. */
+    centers: screens.map(centerOf),
     /** Rayos que caen en (from, to]. */
     boltsBetween(from: number, to: number, taps: SceneTap[]): Bolt[] {
       if (to <= from) return [];
@@ -152,6 +192,13 @@ export function buildStorm({ screens, seed, owners }: StormOptions) {
       const candidate = { device, at };
       return launching([...taps.filter((tap) => tap.at < at), candidate]).includes(candidate);
     },
+    /** Relámpagos entre nubes que empiezan en (from, to]. */
+    sheetsBetween(from: number, to: number): Sheet[] {
+      if (to <= from) return [];
+      const sheets: Sheet[] = [];
+      for (let k = Math.max(0, Math.floor(from / SHEET_SLOT)); k <= Math.floor(to / SHEET_SLOT); k++) sheets.push(...slotSheets(k));
+      return sheets.filter((sheet) => sheet.start > from && sheet.start <= to);
+    },
     /** Rayos que se ven en `t`. */
     boltsAt(t: number, taps: SceneTap[]): Bolt[] {
       return storm.boltsBetween(t - BOLT_LIFE, t, taps);
@@ -162,11 +209,20 @@ export function buildStorm({ screens, seed, owners }: StormOptions) {
 
 export type Storm = ReturnType<typeof buildStorm>;
 
+/** Un trazo del rayo: sus puntos, cuánto pesa (1 el canal principal, menos las ramas) y en qué punto del canal nace. */
+export interface Stroke {
+  points: Vec2[];
+  weight: number;
+  /** A qué altura del canal principal sale (0 donde nace el rayo, 1 donde cae): antes de que el trazo llegue ahí no se ve. */
+  starts: number;
+}
+
 /**
  * Forma del rayo: el tramo recto se parte a la mitad una y otra vez corriendo el medio hacia un costado, cada vez menos.
- * De algunos puntos salen ramas más cortas. Siempre la misma para el mismo rayo.
+ * Del canal salen ramas que siguen bajando abiertas hacia un lado, y de cada rama, ramitas. Siempre la misma para el
+ * mismo rayo.
  */
-export function boltShape(bolt: Bolt): Vec2[][] {
+export function boltShape(bolt: Bolt): Stroke[] {
   const random = seededRandom(bolt.seed);
   const jagged = (from: Vec2, to: Vec2, roughness: number, depth: number): Vec2[] => {
     let points = [from, to];
@@ -180,24 +236,62 @@ export function boltShape(bolt: Bolt): Vec2[][] {
         next.push({ x: (a.x + b.x) / 2 - ((b.y - a.y) / length) * shift, y: (a.y + b.y) / 2 + ((b.x - a.x) / length) * shift }, b);
       }
       points = next;
-      offset /= 2;
+      offset *= 0.55;
     }
     return points;
   };
-  const main = jagged(bolt.from, bolt.to, 0.22, DEPTH);
-  const branches = Array.from({ length: BRANCHES }, () => {
-    const at = main[Math.floor((0.2 + 0.6 * random()) * (main.length - 1))]!;
-    const length = distance(bolt.from, bolt.to) * (0.15 + 0.2 * random());
-    const angle = Math.atan2(bolt.to.y - bolt.from.y, bolt.to.x - bolt.from.x) + (random() < 0.5 ? -1 : 1) * (0.4 + 0.6 * random());
-    return jagged(at, { x: at.x + Math.cos(angle) * length, y: at.y + Math.sin(angle) * length }, 0.3, DEPTH - 2);
-  });
-  return [main, ...branches];
+  /** Un trazo que sale de un punto de otro, abierto hacia un costado de su rumbo. */
+  const offshoot = (parent: Vec2[], at: number, length: number, depth: number): Vec2[] => {
+    const k = Math.min(parent.length - 2, Math.floor(at * (parent.length - 1)));
+    const [from, ahead] = [parent[k]!, parent[Math.min(parent.length - 1, k + 4)]!];
+    const angle = Math.atan2(ahead.y - from.y, ahead.x - from.x) + (random() < 0.5 ? -1 : 1) * (0.35 + 0.5 * random());
+    return jagged(from, { x: from.x + Math.cos(angle) * length, y: from.y + Math.sin(angle) * length }, 0.2, depth);
+  };
+  const whole = distance(bolt.from, bolt.to);
+  const main = jagged(bolt.from, bolt.to, 0.16, DEPTH);
+  const strokes: Stroke[] = [{ points: main, weight: 1, starts: 0 }];
+  for (let branch = 0; branch < BRANCHES; branch++) {
+    const at = 0.12 + 0.68 * random();
+    const points = offshoot(main, at, whole * (0.14 + 0.26 * random()), DEPTH - 2);
+    strokes.push({ points, weight: 0.5, starts: at });
+    for (let twig = 0; twig < TWIGS; twig++) strokes.push({ points: offshoot(points, 0.2 + 0.6 * random(), whole * (0.05 + 0.09 * random()), DEPTH - 3), weight: 0.26, starts: at });
+  }
+  return strokes;
 }
 
-/** Brillo del rayo `since` segundos después de caer: un golpe fuerte, dos parpadeos y se apaga. */
+/**
+ * Brillo del canal principal `since` segundos después de caer: tenue mientras baja abriendo camino, un destello fuerte
+ * cuando llega, dos descargas más por el mismo camino y un resplandor que se apaga.
+ */
 export function boltGlow(since: number): number {
   if (since < 0 || since >= BOLT_LIFE) return 0;
-  const u = since / BOLT_LIFE;
-  const flicker = since < 0.06 ? 1 : since < 0.12 ? 0.25 : since < 0.2 ? 0.9 : since < 0.26 ? 0.3 : 0.75;
-  return flicker * (1 - u) ** 1.2;
+  if (since < LEADER) return 0.3;
+  const after = since - LEADER;
+  const strike = Math.exp(-after * 22);
+  const again = (at: number, level: number) => (after >= at ? level * Math.exp(-(after - at) * 26) : 0);
+  const ember = 0.16 * (1 - since / BOLT_LIFE);
+  return Math.min(1, strike + again(0.14, 0.75) + again(0.27, 0.5) + ember);
+}
+
+/** Brillo de las ramas: se ven mientras baja y con el primer destello; las descargas siguientes van solo por el canal. */
+export function branchGlow(since: number): number {
+  if (since < 0 || since >= BOLT_LIFE) return 0;
+  return since < LEADER ? 0.3 : 0.8 * Math.exp(-(since - LEADER) * 16);
+}
+
+/** Hasta dónde llegó el trazo que baja (0..1 del canal): después del destello se ve entero. */
+export function boltReach(since: number): number {
+  return Math.min(1, Math.max(0, since / LEADER));
+}
+
+/** Brillo de un relámpago entre nubes `since` segundos después de empezar: titila dos o tres veces, cada una distinto. */
+export function sheetGlow(sheet: Sheet, since: number): number {
+  if (since < 0 || since >= SHEET_LIFE) return 0;
+  const random = seededRandom(sheet.seed);
+  let glow = 0;
+  for (let pulse = 0; pulse < 3; pulse++) {
+    const [at, level] = [random() * SHEET_LIFE * 0.6, 0.35 + 0.65 * random()];
+    if (since >= at) glow += level * Math.exp(-(since - at) * 18);
+  }
+  return Math.min(1, glow);
 }

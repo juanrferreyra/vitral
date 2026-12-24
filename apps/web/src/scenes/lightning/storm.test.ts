@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import { TAP_LEAD_MS, TAP_WINDOWS, type SceneTap } from '@vitral/shared/protocol';
-import { BOLT_LIFE, boltGlow, boltShape, buildStorm, MAX_BOLTS, neighborPairs, TAP_SLOT, TAPS_PER_SLOT } from './storm';
+import { BOLT_LIFE, BOLT_POINTS, boltGlow, boltReach, boltShape, branchGlow, buildStorm, LEADER, MAX_BOLTS, MAX_SHEETS, neighborPairs, SHEET_LIFE, sheetGlow, TAP_SLOT, TAPS_PER_SLOT, type Sheet } from './storm';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -50,20 +50,20 @@ describe('tormenta', () => {
     expect(largest).toBeGreaterThan(TAPS_PER_SLOT);
   });
 
-  it('cada rayo sale de una pantalla y llega a una vecina', () => {
+  it('cada rayo cae de arriba abajo de una pantalla o salta de una a una vecina, y hay de los dos', () => {
     const storm = buildStorm({ screens: row, seed: 9, owners: [] });
     const neighbors = new Set(storm.pairs.map(([a, b]) => `${Math.min(a, b)}-${Math.max(a, b)}`));
-    const bolts = Array.from({ length: 400 }, (_, k) => storm.boltsAt(k * 0.25, [])).flat();
-    const [first, second] = [bolts[0]!.screens[0], bolts[0]!.screens[1]];
+    const bolts = storm.boltsBetween(0, 400, []);
+    const strikes = bolts.filter((bolt) => bolt.screens[0] === bolt.screens[1]);
+    const jumps = bolts.filter((bolt) => bolt.screens[0] !== bolt.screens[1]);
+    const heightOfScreen = 0.12;
 
     expect(bolts.length).toBeGreaterThan(50);
-    expect(first).not.toBe(second);
-    bolts.forEach((bolt) => {
-      const [a, b] = bolt.screens;
-      expect(neighbors.has(`${Math.min(a, b)}-${Math.max(a, b)}`)).toBe(true);
-      expect(insideQuad(row[a]!, bolt.from)).toBe(true);
-      expect(insideQuad(row[b]!, bolt.to)).toBe(true);
-    });
+    expect(strikes.length).toBeGreaterThan(bolts.length / 4);
+    expect(jumps.length).toBeGreaterThan(bolts.length / 4);
+    strikes.forEach((bolt) => expect(bolt.to.y - bolt.from.y).toBeGreaterThan(0.7 * heightOfScreen));
+    jumps.forEach((bolt) => expect(neighbors.has(`${Math.min(...bolt.screens)}-${Math.max(...bolt.screens)}`)).toBe(true));
+    bolts.forEach((bolt) => expect(insideQuad(row[bolt.screens[0]]!, bolt.from) && insideQuad(row[bolt.screens[1]]!, bolt.to)).toBe(true));
   });
 
   it('con una sola pantalla el rayo la cruza', () => {
@@ -164,21 +164,69 @@ describe('tormenta', () => {
     expect(BOLT_LIFE + TAP_SLOT + TAP_LEAD_MS / 1000 + 0.35).toBeLessThan(TAP_WINDOWS.get('lightning')!);
   });
 
-  it('el rayo une sus dos puntas en zigzag y destella, parpadea y se apaga', () => {
+  it('el rayo une sus dos puntas en zigzag, con ramas más finas que salen del canal y ramitas que salen de las ramas', () => {
     const storm = buildStorm({ screens: row, seed: 3, owners: [] });
     const bolt = Array.from({ length: 50 }, (_, k) => storm.boltsAt(k * 0.3, [])).flat()[0]!;
-    const [main, ...branches] = boltShape(bolt);
-    const length = main!.slice(1).reduce((sum, point, k) => sum + distance(point, main![k]!), 0);
+    const [main, ...offshoots] = boltShape(bolt);
+    const lengthOf = (points: Vec2[]) => points.slice(1).reduce((sum, point, k) => sum + distance(point, points[k]!), 0);
+    const branches = offshoots.filter((stroke) => stroke.weight === 0.5);
+    const twigs = offshoots.filter((stroke) => stroke.weight < 0.5);
 
-    expect(main![0]).toEqual(bolt.from);
-    expect(main!.at(-1)).toEqual(bolt.to);
-    expect(length).toBeGreaterThan(1.15 * distance(bolt.from, bolt.to));
-    expect(branches.length).toBeGreaterThan(0);
+    expect(main!.points[0]).toEqual(bolt.from);
+    expect(main!.points.at(-1)).toEqual(bolt.to);
+    expect(main!.weight).toBe(1);
+    expect(lengthOf(main!.points)).toBeGreaterThan(1.1 * distance(bolt.from, bolt.to));
+    expect(branches.length).toBeGreaterThan(2);
+    expect(twigs.length).toBeGreaterThan(branches.length);
+    branches.forEach((branch) => expect(main!.points).toContainEqual(branch.points[0]));
+    twigs.forEach((twig) => expect(branches.some((branch) => branch.points.some((point) => point === twig.points[0]))).toBe(true));
+    offshoots.forEach((stroke) => expect(lengthOf(stroke.points)).toBeLessThan(0.6 * lengthOf(main!.points)));
+    expect(offshoots.reduce((sum, stroke) => sum + stroke.points.length, main!.points.length)).toBe(BOLT_POINTS);
     expect(boltShape(bolt)).toEqual(boltShape(bolt));
-    expect(boltGlow(0)).toBeGreaterThan(boltGlow(0.15));
-    expect(boltGlow(0.09)).toBeLessThan(boltGlow(0.15) / 2);
-    expect(boltGlow(0.23)).toBeLessThan(boltGlow(0.3) * 0.6);
+  });
+
+  it('los rayos del programa caen de arriba hacia abajo', () => {
+    const storm = buildStorm({ screens: row, seed: 3, owners: [] });
+    const bolts = storm.boltsBetween(0, 200, []);
+
+    expect(bolts.length).toBeGreaterThan(20);
+    bolts.forEach((bolt) => expect(bolt.from.y).toBeLessThanOrEqual(bolt.to.y));
+    bolts.forEach((bolt) => expect(insideQuad(row[bolt.screens[0]]!, bolt.from) && insideQuad(row[bolt.screens[1]]!, bolt.to)).toBe(true));
+  });
+
+  it('el rayo baja abriendo camino, destella al llegar, descarga dos veces más y se apaga; las ramas solo acompañan el primer destello', () => {
+    const strike = LEADER + 0.001;
+
+    expect(boltReach(0)).toBe(0);
+    expect(boltReach(LEADER / 2)).toBeCloseTo(0.5, 9);
+    expect(boltReach(LEADER)).toBe(1);
+    expect(boltGlow(LEADER / 2)).toBeLessThan(0.5 * boltGlow(strike));
+    expect(boltGlow(strike)).toBeGreaterThan(0.95);
+    expect(boltGlow(LEADER + 0.12)).toBeLessThan(0.3);
+    expect(boltGlow(LEADER + 0.145)).toBeGreaterThan(0.7);
+    expect(boltGlow(LEADER + 0.25)).toBeLessThan(boltGlow(LEADER + 0.275));
+    expect(boltGlow(BOLT_LIFE - 0.02)).toBeLessThan(0.05);
     expect(boltGlow(BOLT_LIFE)).toBe(0);
     expect(boltGlow(-0.01)).toBe(0);
+    expect(branchGlow(strike)).toBeGreaterThan(0.7);
+    expect(branchGlow(LEADER + 0.145)).toBeLessThan(0.1);
+    expect(branchGlow(BOLT_LIFE)).toBe(0);
+  });
+
+  it('entre nubes hay relámpagos sin rayo, iguales en todas las pantallas, que titilan y se apagan', () => {
+    const storm = buildStorm({ screens: row, seed: 3, owners: [] });
+    const sheets = storm.sheetsBetween(0, 300);
+    const inPieces = Array.from({ length: 600 }, (_, k) => storm.sheetsBetween(k * 0.5, (k + 1) * 0.5)).flat();
+    const mostAtOnce = Math.max(...Array.from({ length: 3000 }, (_, k) => storm.sheetsBetween(k * 0.1 - SHEET_LIFE, k * 0.1).length));
+    const brightest = (sheet: Sheet) => Math.max(...Array.from({ length: 50 }, (_, k) => sheetGlow(sheet, (k * SHEET_LIFE) / 50)));
+
+    expect(sheets.length).toBeGreaterThan(40);
+    expect(inPieces).toEqual(sheets);
+    expect(buildStorm({ screens: row, seed: 3, owners: [] }).sheetsBetween(0, 300)).toEqual(sheets);
+    expect(mostAtOnce).toBeLessThanOrEqual(MAX_SHEETS);
+    sheets.forEach((sheet) => expect(row.some((quad) => insideQuad(quad, sheet.at))).toBe(true));
+    sheets.forEach((sheet) => expect(brightest(sheet)).toBeGreaterThan(0.3));
+    sheets.forEach((sheet) => expect(sheetGlow(sheet, SHEET_LIFE)).toBe(0));
+    expect(new Set(sheets.slice(0, 10).map((sheet) => sheetGlow(sheet, 0.2).toFixed(3))).size).toBeGreaterThan(5);
   });
 });
