@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { AlwaysDepth, LessDepth } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import type { Vec2 } from '@vitral/shared/geometry';
 import { MAX_DEVICES_PER_ROOM } from '@vitral/shared/protocol';
@@ -495,6 +496,46 @@ describe('capa del agujero negro', () => {
       expect(glows.length).toBeGreaterThan(8);
       expect(glows).toEqual([...glows].sort((a, b) => b - a));
       expect(glows.at(-1)).toBeLessThan(glows[0]! * 0.95);
+    });
+
+    it('la malla se vuelve a dibujar al final, solo donde queda delante de lo que cayó en un pozo', () => {
+      const { layer, frame } = build();
+      layer.interaction!.setTaps([{ device: 7, at: 20, gesture: { from: finger, to: finger, hold: 2 } }]);
+      frame(26);
+      const [sheet, , disc, , balls, , over] = layer.object.children as THREE.Mesh[];
+      const overMaterial = over!.material as THREE.ShaderMaterial;
+      const depthOfSphere = Array.from((balls!.geometry.attributes.aNear!.array as Float32Array).slice(0, 4));
+      const depthOfDisc = (disc!.material as THREE.ShaderMaterial).uniforms.uNear!.value as number;
+      const everyOrder = (layer.object.children as THREE.Mesh[]).map((child) => child.renderOrder);
+      const drawnLast = over!.renderOrder === Math.max(...everyOrder);
+      const sameMesh = over!.geometry === sheet!.geometry;
+      const tests = { over: overMaterial.depthFunc, sphere: (balls!.material as THREE.ShaderMaterial).depthFunc, disc: (disc!.material as THREE.ShaderMaterial).depthFunc };
+      const writes = { over: overMaterial.depthWrite, sphere: (balls!.material as THREE.ShaderMaterial).depthWrite, disc: (disc!.material as THREE.ShaderMaterial).depthWrite };
+      layer.dispose();
+
+      expect(drawnLast).toBe(true);
+      expect(sameMesh).toBe(true);
+      expect(tests).toEqual({ over: LessDepth, sphere: AlwaysDepth, disc: AlwaysDepth });
+      expect(writes).toEqual({ over: false, sphere: true, disc: true });
+      expect(new Set(depthOfSphere).size).toBe(1);
+      expect(depthOfSphere[0]).toBeGreaterThan(0);
+      expect(depthOfSphere[0]).toBeLessThan(0.99);
+      expect(depthOfDisc).toBeGreaterThan(0);
+      expect(depthOfDisc).toBeLessThan(0.99);
+    });
+
+    it('la punta de la estela sale del centro de la esfera del planeta', () => {
+      const { layer, frame, spheres } = build();
+      layer.interaction!.setTaps([launch(7, 20)]);
+      for (let t = 20; t <= 23; t += 0.25) frame(t);
+      const [sphereX, sphereY, radius] = spheres()[0]!;
+      const ribbon = Array.from((layer.object.children[5] as THREE.Mesh).geometry.attributes.position!.array as Float32Array);
+      const head = { x: (ribbon[0]! + ribbon[3]!) / 2, y: (ribbon[1]! + ribbon[4]!) / 2 };
+      const nextMark = { x: (ribbon[6]! + ribbon[9]!) / 2, y: (ribbon[7]! + ribbon[10]!) / 2 };
+      layer.dispose();
+
+      expect(Math.hypot(head.x - sphereX!, head.y - sphereY!)).toBeLessThan(1e-6);
+      expect(Math.hypot(nextMark.x - sphereX!, nextMark.y - sphereY!)).toBeGreaterThan(radius! * 0.1);
     });
 
     it('la estela queda donde pasó el planeta aunque después se hunda la malla ahí', () => {

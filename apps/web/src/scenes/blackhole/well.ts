@@ -401,6 +401,10 @@ export function enclosingCircle(view: Vec2[]): Circle {
  * aunque esté hundido hasta `deepest`. Lo hundido baja, así que hace falta malla más arriba. Null si el círculo queda
  * entero del otro lado del horizonte, donde no hay malla.
  */
+/** Hasta qué fracción del camino al ojo se arma malla, y cuántos radios de lo que se ve, como mucho, a los lados y abajo. */
+const BOUNDS_CLOSEST = 0.9;
+const BOUNDS_SPREAD = 4;
+
 export function viewBounds(camera: Camera, circle: Circle, deepest: number): Rect | null {
   const { center, radius } = circle;
   // Una pantalla pegada al horizonte no necesita malla del otro lado: ahí no hay nada que ver.
@@ -409,11 +413,19 @@ export function viewBounds(camera: Camera, circle: Circle, deepest: number): Rec
   const around = [-1, 1].flatMap((sx) => [top, center.y + radius].map((y) => ({ x: center.x + sx * radius, y })));
   // Lo que se ve en cada esquina, en la malla, va de su punto sin hundir al hundido del todo: el rayo corta la malla
   // cada vez más lejos a medida que se hunde, así que alcanzan los dos extremos.
-  const seen = around.flatMap((corner) => [toSheet(camera, corner, 0)!, toSheet(camera, corner, deepest)!]).map((p) => toWall(camera, p, 0));
+  // Con el encuadre achicado se ve hasta muy abajo, donde la malla ya pasa al lado del ojo: hundido del todo, ese punto
+  // cae detrás del ojo y su lugar en el lienzo da cualquier cosa. Se frena antes de llegar ahí.
+  const closest = -(BOUNDS_CLOSEST * camera.distance) / camera.sin;
+  const seen = around
+    .flatMap((corner) => [toSheet(camera, corner, 0)!, toSheet(camera, corner, deepest)!])
+    .map((p) => toWall(camera, { x: p.x, y: Math.max(p.y, closest) }, 0));
+  // Y aun de frente, tan cerca del ojo todo se agranda sin fin: más malla que esta alrededor de lo que se ve no hace
+  // falta, y armarla le saca vértices a la parte que sí se ve.
+  const spread = BOUNDS_SPREAD * radius;
   return {
-    left: Math.min(...seen.map((p) => p.x)),
-    right: Math.max(...seen.map((p) => p.x)),
-    near: Math.max(...seen.map((p) => p.y)),
+    left: Math.max(Math.min(...seen.map((p) => p.x)), center.x - spread),
+    right: Math.min(Math.max(...seen.map((p) => p.x)), center.x + spread),
+    near: Math.min(Math.max(...seen.map((p) => p.y)), center.y + spread),
     far: Math.min(...seen.map((p) => p.y)),
   };
 }

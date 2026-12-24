@@ -429,6 +429,21 @@ describe('malla de cada pantalla', () => {
     });
   });
 
+  it('con el encuadre muy achicado, que deja ver hasta al lado del ojo, la malla sigue siendo de este lado y acotada', () => {
+    const single = [screenAt(0.3, 0.2, 0.4, 0.22)];
+    const { layoutCamera, deepest } = setupOf(single);
+    const zoomedOut = { center: { x: 0.5, y: 0.28 }, radius: 1.7 };
+    const bounds = viewBounds(layoutCamera, zoomedOut, deepest)!;
+    const grid = Array.from({ length: 21 * 21 }, (_, index) => ({ x: bounds.left + ((bounds.right - bounds.left) * (index % 21)) / 20, y: bounds.far + ((bounds.near - bounds.far) * Math.floor(index / 21)) / 20 }));
+
+    expect(grid.every((vertex) => toSheet(layoutCamera, vertex, 0) !== null)).toBe(true);
+    expect(bounds.far).toBeGreaterThan(layoutCamera.horizon);
+    expect(bounds.near).toBeGreaterThanOrEqual(zoomedOut.center.y + zoomedOut.radius);
+    expect(bounds.left).toBeLessThanOrEqual(zoomedOut.center.x - zoomedOut.radius);
+    expect(bounds.right - bounds.left).toBeLessThan(10 * zoomedOut.radius);
+    expect(bounds.near - bounds.far).toBeLessThan(10 * zoomedOut.radius);
+  });
+
   it('una pantalla del otro lado del horizonte no arma malla', () => {
     const beyond = { center: { x: 0.5, y: camera.horizon - 0.2 }, radius: 0.1 };
 

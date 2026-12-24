@@ -55,7 +55,7 @@ const FLOW = [0.11, 0.07] as const;
  */
 const MESH_SEGMENTS = 160;
 /** Por debajo de este encuadre la malla se afina, hasta `FINEST_SEGMENTS`; hasta ahí alcanza con la de siempre. */
-const FINE_BELOW = 0.3;
+const FINE_BELOW = 0.4;
 const FINEST_SEGMENTS = 320;
 const MAX_VERTICES = 150_000;
 /**
@@ -124,6 +124,12 @@ const TRAIL = 6;
 const SPIN = 8;
 /** Brillo de las líneas de la malla que quedan tapadas. */
 const HIDDEN_GLOW = 0.3;
+/** Cuánto tapa la pared de un pozo, entre línea y línea, lo que quedó caído detrás. */
+const OVER_VEIL = 0.45;
+/** Cuántos radios se adelanta una esfera respecto de su apoyo al medir qué parte de la malla le queda delante. */
+const SPHERE_LIFT = 1.5;
+/** Por debajo de esta opacidad una esfera o el disco no cuentan como algo que la malla pueda tapar. */
+const SOLID = 0.04;
 /** Fondo, detrás de la malla. */
 const SKY = '#020308';
 
@@ -238,6 +244,9 @@ const sheetFragment = /* glsl */ `
     #ifdef HIDDEN
       // Lo que queda detrás de otra parte de la malla, como si fuera apenas transparente: solo líneas tenues.
       gl_FragColor = vec4(lines * ${HIDDEN_GLOW.toFixed(2)}, 1.0);
+    #elif defined(OVER)
+      // La pared del pozo que queda delante de algo caído adentro: sus líneas pasan por encima y lo velan un poco.
+      gl_FragColor = vec4(lines, ${OVER_VEIL.toFixed(2)});
     #else
       gl_FragColor = vec4(color, 1.0);
     #endif
@@ -248,6 +257,7 @@ const holeVertex = /* glsl */ `
   uniform vec2 uSeen;
   uniform float uHorizon;
   uniform vec4 uFlatten;
+  uniform float uNear;
   varying vec2 vLocal;
   varying vec2 vRound;
   void main() {
@@ -255,7 +265,10 @@ const holeVertex = /* glsl */ `
     vec2 offset = position.xy;
     vLocal = mat2(uFlatten.xy, uFlatten.zw) * offset;
     vRound = offset / uHorizon;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(uSeen + offset, 0.0, 1.0);
+    vec4 clip = projectionMatrix * modelViewMatrix * vec4(uSeen + offset, 0.0, 1.0);
+    // La misma profundidad que usa la malla, para que después se sepa qué parte de ella queda delante.
+    clip.z = uNear * clip.w;
+    gl_Position = clip;
   }
 `;
 
@@ -288,6 +301,10 @@ const holeFragment = /* glsl */ `
     float ring = exp(-pow((r - 1.12) / 0.05, 2.0)) * 1.3;
     vec3 color = vec3(1.0, 0.55, 0.18) * glow * (1.0 - hidden) + vec3(1.0, 0.85, 0.6) * ring * (1.0 - sphere);
     float alpha = clamp(max(sphere, max(glow, ring)), 0.0, 1.0);
+    if (alpha < ${SOLID.toFixed(2)}) discard;
+    // Solo lo que tapa de verdad anota su profundidad: bajo el brillo tenue la malla ya se ve, y volver a dibujarle las
+    // líneas encima las dejaría más fuertes que al lado.
+    gl_FragDepth = alpha > 0.5 ? gl_FragCoord.z : 0.0;
     // Colores premultiplicados: la esfera tapa la malla y el brillo se le suma.
     gl_FragColor = vec4(color, alpha);
   }
@@ -346,6 +363,7 @@ const sphereVertex = /* glsl */ `
   attribute vec4 aPaint;
   // Segundo color y dibujo de un planeta: la parte entera dice cuál (0, liso) y la fracción, cuánto está inclinado.
   attribute vec4 aLook;
+  attribute float aNear;
   varying vec2 vLocal;
   varying float vRadius;
   varying vec3 vColor;
@@ -358,7 +376,9 @@ const sphereVertex = /* glsl */ `
     vColor = aPaint.rgb;
     vRing = aPaint.w;
     vLook = aLook;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(aSphere.xy + vLocal, 0.0, 1.0);
+    vec4 clip = projectionMatrix * modelViewMatrix * vec4(aSphere.xy + vLocal, 0.0, 1.0);
+    clip.z = aNear * clip.w;
+    gl_Position = clip;
   }
 `;
 
@@ -400,6 +420,7 @@ const sphereFragment = /* glsl */ `
       float alpha = 1.0 - smoothstep(vRadius - edge, vRadius, r);
       color = vec4(body * alpha, alpha) + color * (1.0 - alpha);
     }
+    if (color.a < ${SOLID.toFixed(2)}) discard;
     gl_FragColor = color;
   }
 `;
@@ -518,6 +539,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     uDeep: { value: unit * 0.6 },
     uSeen: { value: new THREE.Vector2() },
     uHorizon: { value: hole.horizon },
+    uNear: { value: 0 },
     uFlatten: { value: new THREE.Vector4(1, 0, 0, 1) },
     uPixels: { value: new THREE.Vector2(1, 1) },
     uSize: { value: hole.horizon * 0.12 },
@@ -533,6 +555,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     fragmentShader: sheetFragment,
     defines: { HIDDEN: 1 },
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     transparent: true,
     depthFunc: THREE.GreaterDepth,
     depthWrite: false,
@@ -541,6 +564,28 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -4,
+  });
+
+  // Última pasada: donde la malla queda delante del disco o de una esfera, sus líneas se dibujan encima.
+  const overMaterial = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: sheetVertex,
+    fragmentShader: sheetFragment,
+    defines: { OVER: 1 },
+    side: THREE.DoubleSide,
+    // De los dos lados en una sola pasada: si no, Three recorre todos los vértices dos veces.
+    forceSinglePass: true,
+    transparent: true,
+    premultipliedAlpha: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    depthFunc: THREE.LessDepth,
+    depthWrite: false,
+    // Corrida apenas hacia el fondo, para que la malla nunca quede delante de sí misma.
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 4,
   });
 
   const disc = new THREE.PlaneGeometry(discSide, discSide);
@@ -553,8 +598,9 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     blending: THREE.CustomBlending,
     blendSrc: THREE.OneFactor,
     blendDst: THREE.OneMinusSrcAlphaFactor,
-    depthTest: false,
-    depthWrite: false,
+    // Se dibuja siempre, pero anota su profundidad: con eso la última pasada sabe qué pared de la malla le queda delante.
+    depthFunc: THREE.AlwaysDepth,
+    depthWrite: true,
     side: THREE.DoubleSide,
   });
 
@@ -583,6 +629,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const sphereAt = new Float32Array(SPHERES * 12);
   const paints = new Float32Array(SPHERES * 16);
   const looks = new Float32Array(SPHERES * 16);
+  const nears = new Float32Array(SPHERES * 4);
   const indices: number[] = [];
   for (let i = 0; i < SPHERES; i++) {
     corners.set([-1, -1, 1, -1, 1, 1, -1, 1], i * 8);
@@ -593,6 +640,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   spheres.setAttribute('aSphere', new THREE.BufferAttribute(sphereAt, 3));
   spheres.setAttribute('aPaint', new THREE.BufferAttribute(paints, 4));
   spheres.setAttribute('aLook', new THREE.BufferAttribute(looks, 4));
+  spheres.setAttribute('aNear', new THREE.BufferAttribute(nears, 1));
   spheres.setIndex(indices);
   const sphereMaterial = new THREE.ShaderMaterial({
     vertexShader: sphereVertex,
@@ -602,8 +650,9 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     blending: THREE.CustomBlending,
     blendSrc: THREE.OneFactor,
     blendDst: THREE.OneMinusSrcAlphaFactor,
-    depthTest: false,
-    depthWrite: false,
+    // Se dibuja siempre, pero anota su profundidad: con eso la última pasada sabe qué pared de la malla le queda delante.
+    depthFunc: THREE.AlwaysDepth,
+    depthWrite: true,
     side: THREE.DoubleSide,
   });
   const balls = new THREE.Mesh(spheres, sphereMaterial);
@@ -636,6 +685,9 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     side: THREE.DoubleSide,
   });
   const wakeSeen = new Float32Array(RIBBON * 3);
+  const wakeWide = new Float32Array(RIBBON);
+  /** Dónde se dibujó en este cuadro el centro de la esfera de cada planeta que se ve. */
+  const wakeHeads = new Map<Flight, Vec2>();
   /** Si un punto de la malla queda delante del ojo: uno que pasó por detrás no se puede llevar al lienzo. */
   const inFront = (p: Vec2, depth: number) => camera.distance + p.y * camera.sin + depth * camera.cos > 0.05 * camera.distance;
   const wakes = new THREE.Mesh(trails, trailMaterial);
@@ -652,9 +704,21 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     return { base: new THREE.Color(look.base), accent: new THREE.Color(look.accent), mark: look.pattern + look.tilt + 0.5 / 1024 };
   };
   let drawn = 0;
-  const drawSphere = (center: { x: number; y: number }, radius: number, color: THREE.Color, ring: number, skin?: Skin) => {
+  /**
+   * Profundidad, en la misma medida que usa la malla, de algo apoyado en `p` hundido `depth` y corrido `lift` hacia el
+   * ojo (en largos del lienzo ahí): una esfera se adelanta su radio, así su propio apoyo no la tapa.
+   */
+  const nearOf = (p: Vec2, depth: number, lift: number): number => {
+    const back = p.y * camera.sin + depth * camera.cos;
+    const away = back - (lift * (camera.distance + back)) / camera.distance;
+    return Math.min(Math.max(away / (camera.distance + away), -0.99), 0.99);
+  };
+  /** Lo que se dibuja bajo el dedo va siempre a la vista. */
+  const IN_FRONT = -0.99;
+  const drawSphere = (center: { x: number; y: number }, radius: number, color: THREE.Color, ring: number, skin?: Skin, near = IN_FRONT) => {
     if (drawn >= SPHERES) return;
     for (let k = 0; k < 4; k++) {
+      nears[drawn * 4 + k] = near;
       sphereAt.set([center.x, center.y, radius], (drawn * 4 + k) * 3);
       paints.set([color.r, color.g, color.b, ring], (drawn * 4 + k) * 4);
       looks.set(skin ? [skin.accent.r, skin.accent.g, skin.accent.b, skin.mark] : [0, 0, 0, 0], (drawn * 4 + k) * 4);
@@ -666,13 +730,15 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
   const plane = new THREE.Mesh(sheet, sheetMaterial);
   const hidden = new THREE.Mesh(sheet, hiddenMaterial);
   const throat = new THREE.Mesh(disc, discMaterial);
+  const over = new THREE.Mesh(sheet, overMaterial);
+  over.renderOrder = 6;
   plane.renderOrder = 0;
   hidden.renderOrder = 1;
   throat.renderOrder = 2;
   matter.renderOrder = 3;
   wakes.renderOrder = 4;
   balls.renderOrder = 5;
-  root.add(plane, hidden, throat, matter, balls, wakes);
+  root.add(plane, hidden, throat, matter, balls, wakes, over);
 
   /** Arma la malla para lo que ve la pantalla, llevado a la escena sin el encuadre. */
   function fitView(view: Vec2[], dragging = false): void {
@@ -708,6 +774,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
     sheet = next;
     plane.geometry = sheet;
     hidden.geometry = sheet;
+    over.geometry = sheet;
   }
 
   return {
@@ -801,7 +868,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
         const vanish = flight.end?.kind === 'escaped' ? 0 : flight.end?.kind === 'swallowed' ? SWALLOW_TIME : FADE_TIME;
         if (flight.end && since >= vanish) return [];
         const left = flight.end ? 1 - since / vanish : 1;
-        return [{ planet, skin, at: flight.end?.at ?? flight.at, left, swallowed: flight.end?.kind === 'swallowed' }];
+        return [{ planet, skin, flight, at: flight.end?.at ?? flight.at, left, swallowed: flight.end?.kind === 'swallowed' }];
       });
       // Los hoyitos de los planetas solo se ven: van después de los pozos que los atraen, si queda lugar.
       const dimples = planets.slice(0, MAX_DENTS - alive.length).map(({ planet, at, left }) => {
@@ -823,6 +890,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       // Inversa de la matriz de columnas (across, away), en el orden de columnas de mat2.
       uniforms.uFlatten.value.set(away.y / det, -across.y / det, -away.x / det, across.x / det);
       uniforms.uSeen.value.set(seen.x, seen.y);
+      // El disco entero cuenta como si estuviera en su borde del fondo: la pared de adelante del embudo le pasa por delante.
+      uniforms.uNear.value = nearOf(hole.well.center, bottom, -DISC_EDGE * hole.horizon);
       for (let stream = 0; stream < STREAMS; stream++) {
         for (let k = 0; k < TRAIL; k++) {
           const piece = infallAt(stream, t - k * 0.04);
@@ -837,6 +906,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       infall.attributes.aGlow!.needsUpdate = true;
 
       drawn = 0;
+      wakeHeads.clear();
       const shown = new Set(alive.map(({ well }) => well));
       fromTaps
         .filter(({ well }) => shown.has(well))
@@ -845,19 +915,21 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           const mass = t - well.born < GROW ? well.mass : massAt(well, t);
           // Aparece en el punto de la malla que se tocó y cae con ella a medida que se hunde.
           const seen = toWall(camera, well.center, settledDepth(depthAt(dents, well.center), deepest));
-          return { color: colorOfDevice(device), skin: undefined as Skin | undefined, radius: SPHERE * mass * sizeOn(well.center), ring: 0, seen };
+          const [sunk, radius] = [settledDepth(depthAt(dents, well.center), deepest), SPHERE * mass * sizeOn(well.center)];
+          return { color: colorOfDevice(device), skin: undefined as Skin | undefined, radius, ring: 0, seen, near: nearOf(well.center, sunk, SPHERE_LIFT * radius) };
         })
         .concat(
-          planets.map(({ planet, skin, at, left, swallowed }) => {
+          planets.map(({ planet, skin, flight, at, left, swallowed }) => {
             const seen = toWall(camera, at, slopeAt(dents, at, deepest).depth);
             const radius = PLANET_SPHERE * planet.size * sizeOn(at);
+            wakeHeads.set(flight, { x: seen.x, y: seen.y - radius * left * 0.8 });
             // Al tragárselo se achica y larga un anillo que se abre.
-            return { color: skin.base, skin: skin as Skin | undefined, radius: radius * left, ring: swallowed ? radius * (1 + 2.5 * (1 - left)) : 0, seen };
+            return { color: skin.base, skin: skin as Skin | undefined, radius: radius * left, ring: swallowed ? radius * (1 + 2.5 * (1 - left)) : 0, seen, near: nearOf(at, slopeAt(dents, at, deepest).depth, SPHERE_LIFT * radius * left) };
           }),
         )
         // Las de más lejos primero, así las de adelante las tapan.
         .sort((a, b) => a.seen.y - b.seen.y)
-        .forEach(({ color, skin, radius, ring, seen }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, color, ring, skin));
+        .forEach(({ color, skin, radius, ring, seen, near }) => drawSphere({ x: seen.x, y: seen.y - radius * 0.8 }, radius, color, ring, skin, near));
       if (press && press.hold !== undefined) {
         const { from, hold } = press;
         const landed = taps.some((tap) => tap.gesture && tap.gesture.from.x === from.x && tap.gesture.from.y === from.y && tap.gesture.hold === hold && t >= tap.at);
@@ -887,8 +959,8 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       // Cada parte de la estela se apaga con el tiempo que pasó desde que el planeta estuvo ahí.
       trailInk.fill(0);
       wakesNow.forEach(({ planet, skin, flight }, slot) => {
-        // Toda la estela, la punta también, queda a la altura que tenía la malla cuando pasó el planeta, sin su hoyito:
-        // así no se mueve con la malla ni hace un escalón al llegar al planeta.
+        // La estela queda a la altura que tenía la malla cuando pasó el planeta, sin su hoyito: así no se mueve con la
+        // malla. La punta también, una vez que el planeta ya no se ve.
         const head = flight.end ? { ...flight.end.at, step: flight.end.step, depth: flight.end.depth } : { ...flight.at, step: flight.step, depth: flight.depth };
         // Cuando al planeta se le acaba el tiempo, la estela se va con él en vez de cortarse.
         const closing = Math.min(Math.max((planet.born + PLANET_LIFE + FADE_TIME - t) / FADE_TIME, 0), 1);
@@ -899,10 +971,14 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           if (k < flight.trail.length && mark.step >= head.step) continue;
           const age = t - (planet.born + mark.step * STEP);
           if (age >= TRAIL_TIME || !inFront(mark, mark.depth)) break;
-          const seen = toWall(camera, mark, mark.depth);
+          // La punta sale del centro de la esfera, que va apoyada en su hoyito: a la altura de la malla quedaba suelta.
+          const seen = (mark === head && wakeHeads.get(flight)) || toWall(camera, mark, mark.depth);
           wakeSeen[count * 3] = seen.x;
           wakeSeen[count * 3 + 1] = seen.y;
           wakeSeen[count * 3 + 2] = TRAIL_GLOW * closing * Math.max(1 - Math.max(age, 0) / TRAIL_TIME, 0);
+          // El ancho se mide como el de la esfera, sobre la malla lisa: en lo hondo de un pozo, que se ve más abajo y
+          // por eso más cerca, la estela salía más ancha que el planeta.
+          wakeWide[count] = TRAIL_WIDTH * planet.size * sizeOn(mark);
           count++;
         }
         for (let k = 0; k < RIBBON; k++) {
@@ -917,7 +993,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
           const [before, after] = [Math.max(own - 1, 0), Math.min(own + 1, count - 1)];
           const [dx, dy] = [wakeSeen[after * 3]! - wakeSeen[before * 3]!, wakeSeen[after * 3 + 1]! - wakeSeen[before * 3 + 1]!];
           const long = Math.sqrt(dx * dx + dy * dy) || 1;
-          const half = k < count ? TRAIL_WIDTH * planet.size * seenSize({ x, y }) : 0;
+          const half = k < count ? wakeWide[own]! : 0;
           const [nx, ny] = [(-dy / long) * half, (dx / long) * half];
           trailAt[v * 3] = x - nx;
           trailAt[v * 3 + 1] = y - ny;
@@ -940,6 +1016,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       paints.fill(0, drawn * 16);
       looks.fill(0, drawn * 16);
       spheres.attributes.aLook!.needsUpdate = true;
+      spheres.attributes.aNear!.needsUpdate = true;
       spheres.attributes.aSphere!.needsUpdate = true;
       spheres.attributes.aPaint!.needsUpdate = true;
     },
@@ -952,6 +1029,7 @@ export function blackHoleLayer(content: SceneContent): Layer | null {
       sheet.dispose();
       sheetMaterial.dispose();
       hiddenMaterial.dispose();
+      overMaterial.dispose();
       disc.dispose();
       discMaterial.dispose();
       infall.dispose();
