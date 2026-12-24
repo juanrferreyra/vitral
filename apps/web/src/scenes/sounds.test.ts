@@ -73,8 +73,32 @@ describe('sonidos de las escenas en cada pantalla', () => {
 
     expect(withLights).toHaveLength(1);
     expect(withLights[0]!.filter((cue) => cue.kind === 'light').length % 5).toBe(0);
-    for (const cues of heard) expect(kindsOf(cues).has('car')).toBe(true);
     expect(heard.some((cues) => kindsOf(cues).has('finish'))).toBe(true);
+  });
+
+  it('el motor de cada auto se oye en todas las pantallas por las que pasa, y nunca con la reproducción en pausa', () => {
+    const layer = sceneLayer(sceneContent('grandprix', ring, 42))!;
+    const enginesHeard = ring.map((quad) => {
+      const director = new SoundDirector(layer.audio!);
+      director.setScreen(screenToCanvas(quad));
+      const engines = new Set<string>();
+      let whilePaused = 0;
+      for (let frame = 0; frame <= 40 * 30; frame++) {
+        director.tick(frame / 30);
+        for (const loop of director.loops(frame / 30)) if (loop.kind === 'engine' && loop.level > 0.3) engines.add(loop.id);
+      }
+      for (let frame = 0; frame < 5; frame++) {
+        director.tick(40);
+        whilePaused += director.loops(40).length;
+      }
+      return { engines, whilePaused };
+    });
+    layer.dispose();
+
+    for (const { engines, whilePaused } of enginesHeard) {
+      expect(engines.size).toBe(5);
+      expect(whilePaused).toBe(0);
+    }
   });
 
   it('suena lo mismo y en el mismo instante aunque un dispositivo dibuje menos cuadros', () => {

@@ -33,7 +33,21 @@ const MAX_SECONDS = 240;
 /** Probabilidad de equivocarse en cada curva para un piloto medio, sin nadie cerca. */
 const ERROR_CHANCE = 0.035;
 const WIDE_SECONDS = 1.5;
-const SPIN_SECONDS = 1.8;
+/** Lo más que dura un trompo: lo que tarde en frenarse deslizando, más lo que tarda en volver a arrancar. */
+const SPIN_SECONDS = 5;
+/** Cuánto frena un auto que va deslizando de costado: sobre el asfalto poco, en la grava y el pasto mucho más. */
+const SLIDE_DRAG = 0.6;
+const GRAVEL_DRAG = 1.25;
+/** Quieto después del trompo, y lo que tarda después en retomar el ritmo. */
+const SPIN_REST = 0.45;
+const SPIN_RECOVERY = 0.9;
+/** Hasta dónde puede irse deslizando afuera de los pianos: ahí están las defensas. */
+export const RUNOFF = 0.06;
+/** Empujón de costado que recibe el que pierde la cola en un toque, y lo que frena el otro. */
+const CONTACT_KICK = 0.2;
+/** Lo que sigue yéndose hacia afuera el que pisó la grava y perdió el auto. */
+const GRASS_KICK = 0.1;
+const CONTACT_LOSS = 0.12;
 /** Probabilidad de que un auto que se fue largo pise la grava y haga un trompo, para un piloto medio. */
 const GRASS_SPIN = 0.3;
 /** Probabilidad de tocarse al entrar a una curva rueda con rueda en plena pelea, para dos pilotos medios. */
@@ -57,7 +71,8 @@ export interface Driver {
 
 /**
  * Un error: irse largo en una curva (por el piano y la grava) o hacer un trompo. Un trompo siempre tiene un motivo
- * que se ve: pisar la grava al irse largo, o un toque con el auto que tenía a la par (`other`).
+ * que se ve: pisar la grava al irse largo, o un toque con el auto que tenía a la par (`other`). El auto que hace un
+ * trompo no se clava: sigue de largo con la inercia que traía, girando, hasta que el roce lo frena (`settled`).
  */
 export interface Incident {
   car: number;
@@ -66,6 +81,10 @@ export interface Incident {
   start: number;
   end: number;
   other?: number;
+  /** Hacia qué lado de la pista se fue (−1, 1; 0 si no hay un lado). */
+  side: number;
+  /** En un trompo, cuándo dejó de deslizar. */
+  settled?: number;
 }
 
 export interface Race {
@@ -90,6 +109,9 @@ export interface Race {
   podium: number[];
   carLength: number;
   carWidth: number;
+  /** Velocidad máxima de un piloto medio y lo más que se puede acelerar de costado sin perder agarre. */
+  topSpeed: number;
+  grip: number;
   /** Turbos aceptados, en orden: como mucho MAX_BOOSTS por auto y nunca dos a la vez. */
   boosts: { car: number; start: number; end: number }[];
   /** Recorrido de cada auto (distancia acumulada y desplazamiento lateral) muestreado cada DT. */
@@ -108,6 +130,10 @@ export interface CarPose {
   speed: number;
   /** Cuánto doblan las ruedas delanteras (radianes, con el mismo signo que el giro del auto). */
   steer: number;
+  /** Desplazamiento lateral respecto del eje de la pista. */
+  lateral: number;
+  /** Cuánto derrapa, de 0 (agarrado) a 1 (de costado): con eso humean y chillan las gomas. */
+  slide: number;
 }
 
 /** Satura sin funciones trascendentes: 0 en 0, tiende a ±1. */
@@ -270,22 +296,22 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
   const defendUntil = new Float64Array(CARS);
   const nextDefence = new Float64Array(CARS);
   const incidents: Incident[] = [];
-  const current: ((Incident & { side: number }) | null)[] = Array.from({ length: CARS }, () => null);
+  const current: (Incident | null)[] = Array.from({ length: CARS }, () => null);
+  /** Si el auto que hace un trompo sigue deslizando, y hasta cuándo se queda quieto después. */
+  const sliding = new Uint8Array(CARS);
+  const restUntil = new Float64Array(CARS);
+  const runoffLimit = track.halfWidth + track.kerbWidth + RUNOFF * scale;
   /** Si el que se fue largo ya pisó la grava en esta salida: se sortea el trompo una sola vez. */
   const touchedGrass = new Uint8Array(CARS);
   const gravel = track.halfWidth + track.kerbWidth * 0.5;
   const spinOut = (car: number, t: number, cause: Incident['cause'], other?: number) => {
     const before = current[car];
     // La salida larga termina donde empieza el trompo: las dos cosas no se superponen.
-    for (let k = incidents.length - 1; before && k >= 0; k--) {
-      if (incidents[k]!.car === car && incidents[k]!.start === before.start) {
-        incidents[k]!.end = t;
-        break;
-      }
-    }
-    const spin: Incident = { car, kind: 'spin', cause, start: t, end: t + SPIN_SECONDS, ...(other === undefined ? {} : { other }) };
+    if (before) before.end = t;
+    const spin: Incident = { car, kind: 'spin', cause, start: t, end: t + SPIN_SECONDS, side: before?.side ?? 0, ...(other === undefined ? {} : { other }) };
     incidents.push(spin);
-    current[car] = { ...spin, side: before?.side ?? 0 };
+    current[car] = spin;
+    sliding[car] = 1;
     attack[car] = -1;
   };
   // En pasos enteros: restar tiempos en coma flotante haría que dos vueltas iguales se desempataran por redondeo.
@@ -300,6 +326,11 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
   const podium: number[] = [];
 
   const wrap = (d: number) => d - L * Math.round(d / L);
+  const overBridge = (s: number) => {
+    if (!track.bridge) return false;
+    const along = s - L * Math.floor(s / L);
+    return along > track.bridge.from - carLength && along < track.bridge.to + carLength;
+  };
   const sampled = (values: Float64Array, s: number) => {
     const f = (s - L * Math.floor(s / L)) / track.step;
     const i0 = Math.min(n - 1, Math.floor(f));
@@ -448,7 +479,7 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
         }
         if (boosting(car, t)) desired *= 1 + BOOST;
         if (oops?.kind === 'wide') desired = Math.min(desired, 0.7 * sampled(profiles[car]!, s));
-        if (oops?.kind === 'spin') desired = t - oops.start < SPIN_SECONDS * 0.6 ? 0 : top * 0.3;
+        if (oops?.kind === 'spin') desired = sliding[car] || t < restUntil[car]! ? 0 : top * 0.3;
         if (finish[car]! < Infinity) desired = Math.min(desired, top * 0.45);
       }
       want[car] = desired;
@@ -457,7 +488,8 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
       if (ahead >= 0 && gap < carLength * 2.5) desired = Math.min(desired, Math.max(0, prevV[ahead]! + (gap - carLength * 1.15) * 2.5));
 
       const accelerate = ACCELERATION * scale * driver.acceleration * (1 - (0.5 * v) / top);
-      const brake = BRAKING * scale * driver.braking * (oops?.kind === 'spin' ? 1.5 : 1);
+      // Deslizando no frena el piloto sino el roce de las gomas de costado, y bastante más afuera del asfalto.
+      const brake = oops?.kind === 'spin' && sliding[car] ? (Math.abs(y) > gravel ? GRAVEL_DRAG : SLIDE_DRAG) * scale : BRAKING * scale * driver.braking;
       V[car] = desired > v ? Math.min(desired, v + accelerate * DT) : Math.max(desired, v - brake * DT);
       S[car] = s + V[car]! * DT;
     }
@@ -477,11 +509,18 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
       const y = Y[car]!;
       const oops = current[car];
       const target = lateralTarget(car, t);
+      if (oops?.kind === 'spin' && sliding[car]) {
+        // Sin agarre sigue derecho mientras la pista dobla: visto desde la pista, se va hacia afuera de la curva.
+        const outward = -sampled(track.turn, S[car]!) * V[car]! * V[car]!;
+        const drag = Math.abs(y) > gravel ? 2.2 : 1;
+        VY[car] = (VY[car]! + outward * DT) * (1 - drag * DT);
+      }
       // De costado se mueve como mucho a un tercio de lo que avanza: un auto no se desliza de lado.
       const maxSpeed = Math.min(LATERAL_SPEED * scale, V[car]! * 0.35) * (oops ? 1.3 : 1);
       const desiredVY = clamp((target - y) * 4, maxSpeed);
-      VY[car] = VY[car]! + clamp(desiredVY - VY[car]!, LATERAL_ACCELERATION * scale * DT);
-      const bound = Math.max(oops?.kind === 'wide' ? grassLimit : roadLimit, Math.abs(y));
+      if (!(oops?.kind === 'spin' && sliding[car])) VY[car] = VY[car]! + clamp(desiredVY - VY[car]!, LATERAL_ACCELERATION * scale * DT);
+      // Arriba del puente no hay escapatoria: la baranda lo contiene.
+      const bound = Math.max(oops?.kind === 'spin' ? (overBridge(S[car]!) ? grassLimit : runoffLimit) : oops?.kind === 'wide' ? grassLimit : roadLimit, Math.abs(y));
       let next = clamp(y + VY[car]! * DT, bound);
       // De costado no se acerca a quien tiene a la par: como mucho queda a sideGap, o donde estaba si ya estaba cerca.
       for (let other = 0; other < CARS; other++) {
@@ -495,14 +534,26 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
 
     for (let car = 0; car < CARS; car++) {
       const oops = current[car];
+      if (oops?.kind === 'spin' && sliding[car] && V[car]! < 0.02 * top) {
+        sliding[car] = 0;
+        restUntil[car] = t + SPIN_REST;
+        oops.settled = t;
+        oops.end = Math.min(oops.end, t + SPIN_REST + SPIN_RECOVERY);
+      }
       if (oops && t >= oops.end) {
+        if (oops.kind === 'spin' && oops.settled === undefined) oops.settled = t;
         current[car] = null;
+        sliding[car] = 0;
         touchedGrass[car] = 0;
       }
       const wide = current[car];
       if (wide?.kind === 'wide' && !touchedGrass[car] && finish[car] === Infinity && Math.abs(Y[car]!) > gravel) {
         touchedGrass[car] = 1;
-        if (random() < GRASS_SPIN * (0.6 + drivers[car]!.aggression * 0.8)) spinOut(car, t, 'grass');
+        // Parado o casi, no hay con qué hacer un trompo: se sortea igual, para no cambiar el resto de la carrera.
+        if (random() < GRASS_SPIN * (0.6 + drivers[car]!.aggression * 0.8) && V[car]! > 0.35 * top) {
+          spinOut(car, t, 'grass');
+          VY[car] = VY[car]! + wide.side * GRASS_KICK * scale;
+        }
       }
     }
 
@@ -527,15 +578,20 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
           if (random() < CONTACT_CHANCE * (0.4 + aggression)) {
             // Al tocarse en la curva, el que va por afuera es el que pierde la cola.
             const outer = Y[car]! * bend.outside > Y[alongside]! * bend.outside ? car : alongside;
-            spinOut(outer, t, 'contact', outer === car ? alongside : car);
+            const inner = outer === car ? alongside : car;
+            spinOut(outer, t, 'contact', inner);
+            current[outer]!.side = bend.outside;
+            // El golpe lo saca hacia afuera con lo que traía, y al otro le cuesta velocidad.
+            VY[outer] = VY[outer]! + bend.outside * CONTACT_KICK * scale;
+            V[inner] = V[inner]! * (1 - CONTACT_LOSS);
             break;
           }
         }
         const risk = boosting(car, t) ? BOOST_RISK : 1;
         if (random() >= ERROR_CHANCE * (0.4 + drivers[car]!.aggression) * (1 + pressure) * risk) continue;
-        const mistake: Incident = { car, kind: 'wide', cause: 'mistake', start: t, end: t + WIDE_SECONDS };
+        const mistake: Incident = { car, kind: 'wide', cause: 'mistake', start: t, end: t + WIDE_SECONDS, side: bend.outside };
         incidents.push(mistake);
-        current[car] = { ...mistake, side: bend.outside };
+        current[car] = mistake;
         attack[car] = -1;
         break;
       }
@@ -561,6 +617,8 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
     record();
   }
 
+  for (const incident of incidents) if (incident.kind === 'spin' && incident.settled === undefined) incident.settled = incident.end;
+
   return {
     track,
     laps,
@@ -577,6 +635,8 @@ export function buildRace(path: { points: Vec2[]; closed: boolean }, scale: numb
     podium,
     carLength,
     carWidth,
+    topSpeed: top,
+    grip: lateralGrip,
     boosts,
     s: samples.map((sample) => Float64Array.from(sample.s)),
     lateral: samples.map((sample) => Float64Array.from(sample.lateral)),
@@ -604,6 +664,10 @@ function placeOnTrack(race: Race, s: number, lateral: number): Vec2 {
   return { x: p.x + p.nx * lateral, y: p.y + p.ny * lateral };
 }
 
+/** Lo más que se cruza un auto al doblar al límite, y al irse largo (radianes). */
+const CORNER_SLIP = 0.2;
+const WIDE_SLIP = 0.5;
+
 /** Pose de un auto en el tiempo `t` de la carrera (ver raceTime). */
 export function carAt(race: Race, car: number, t: number): CarPose {
   const now = sampleAt(race, car, t);
@@ -611,28 +675,53 @@ export function carAt(race: Race, car: number, t: number): CarPose {
   const position = placeOnTrack(race, now.s, now.lateral);
   const speedNow = soon.s - now.s;
   const speedSoon = sampleAt(race, car, t + 6 * DT).s - sampleAt(race, car, t + 5 * DT).s;
+  const speed = speedNow / DT;
   // La trompa sigue la pista, girada según cuánto se corre de costado, sin pasar de lo que dobla un auto de verdad.
   const along = trackAt(race.track, now.s);
   // La normal es el avance girado en sentido horario: correrse hacia ella resta ángulo.
   const drift = speedNow > 1e-9 ? Math.atan2(soon.lateral - now.lateral, speedNow) : 0;
-  let heading = Math.atan2(along.nx, -along.ny) - Math.max(-0.3, Math.min(0.3, drift));
-  const spin = race.incidents.find((incident) => incident.car === car && incident.kind === 'spin' && t >= incident.start && t < incident.end);
-  if (spin) {
-    const progress = (t - spin.start) / (spin.end - spin.start);
-    heading += 2 * Math.PI * (1 - (1 - progress) * (1 - progress));
-  }
+  const straight = Math.atan2(along.nx, -along.ny) - Math.max(-0.3, Math.min(0.3, drift));
   // Las ruedas apuntan hacia donde va a estar la trompa un poco más adelante: es lo que gira la pista en ese tramo.
   const ahead = trackAt(race.track, now.s + race.carLength * 0.8);
   let bend = Math.atan2(ahead.nx, -ahead.ny) - Math.atan2(along.nx, -along.ny);
   bend -= 2 * Math.PI * Math.round(bend / (2 * Math.PI));
+  // Al límite la cola se abre: la trompa apunta hacia adentro de la curva, más cuanto más fuerza de costado lleva.
+  const f = (now.s - race.track.length * Math.floor(now.s / race.track.length)) / race.track.step;
+  const i0 = Math.min(race.track.count - 1, Math.floor(f));
+  const turn = race.track.turn[i0]! + (race.track.turn[(i0 + 1) % race.track.count]! - race.track.turn[i0]!) * (f - i0);
+  const load = Math.max(-1.2, Math.min(1.2, (turn * speed * speed) / race.grip));
+  let cross = -CORNER_SLIP * load * Math.abs(load);
+  let slide = Math.min(1, Math.abs(load) * Math.abs(load) * 0.55);
+  let spinning = false;
+  for (const incident of race.incidents) {
+    if (incident.car !== car || t < incident.start || t >= incident.end) continue;
+    if (incident.kind === 'wide') {
+      // Se pasa de largo, corrige de golpe y la cola se va: un latigazo hacia afuera que se acomoda solo.
+      const progress = (t - incident.start) / (incident.end - incident.start);
+      const whip = Math.sin(Math.PI * Math.min(1, progress * 1.25)) * (1 - 0.4 * progress);
+      cross += incident.side * WIDE_SLIP * whip;
+      slide = Math.max(slide, whip);
+    } else {
+      const settled = incident.settled ?? incident.end;
+      const progress = Math.min(1, (t - incident.start) / Math.max(DT, settled - incident.start));
+      // Una vuelta entera si se frenó enseguida, dos si venía rápido: siempre termina mirando hacia adelante.
+      const turns = settled - incident.start > 0.9 ? 2 : 1;
+      cross = (incident.side || 1) * 2 * Math.PI * turns * (1 - (1 - progress) * (1 - progress));
+      slide = progress < 1 ? 1 : 0;
+      spinning = progress < 1;
+    }
+  }
   return {
     position,
-    heading,
+    heading: straight + cross,
     lap: Math.floor((now.s - race.startS) / race.track.length),
     braking: speedNow > 0 && speedSoon < speedNow * 0.995,
     distance: now.s,
-    speed: speedNow / DT,
-    steer: spin ? 0 : Math.max(-0.45, Math.min(0.45, bend * 2.2)),
+    speed,
+    // Contravolante: las ruedas siguen apuntando hacia donde va el auto, no hacia donde mira.
+    steer: spinning ? 0 : Math.max(-0.6, Math.min(0.6, bend * 2.2 - cross)),
+    lateral: now.lateral,
+    slide,
   };
 }
 

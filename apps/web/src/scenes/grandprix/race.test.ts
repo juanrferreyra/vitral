@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeLayout, type Vec2 } from '@vitral/shared/geometry';
-import { BOOST_SECONDS, buildRace, carAt, CARS, fastestLapAt, leaderLaps, MAX_BOOSTS, plausibleBoosts, raceTime, standings, type Race } from './race';
+import { BOOST_SECONDS, RUNOFF, buildRace, carAt, CARS, fastestLapAt, leaderLaps, MAX_BOOSTS, plausibleBoosts, raceTime, standings, type Race } from './race';
 import { trackAt } from './track';
 
 const SCALE = 0.15;
@@ -81,18 +81,22 @@ describe('Gran Premio', () => {
     }
   });
 
-  it('keeps every car moving forward and on the road unless it just went wide', () => {
+  it('ningún auto retrocede, y solo sale del asfalto el que se fue largo o hizo un trompo, nunca más allá de las defensas', () => {
     for (const screens of Object.values(layouts)) {
       for (const seed of [3, 8]) {
         const race = raceFor(screens, seed);
+        const barrier = race.track.halfWidth + race.track.kerbWidth + RUNOFF * SCALE;
         for (let car = 0; car < CARS; car++) {
-          const wentWide = race.incidents.filter((incident) => incident.car === car && incident.kind === 'wide');
+          const mistakes = race.incidents.filter((incident) => incident.car === car);
+          const spins = mistakes.filter((incident) => incident.kind === 'spin');
           for (let i = 1; i < race.s[car]!.length; i++) {
             const time = i / 60;
             const reach = Math.abs(race.lateral[car]![i]!) + race.carWidth / 2;
+            const spinning = spins.some((incident) => time >= incident.start && time < incident.end + 3);
             expect(race.s[car]![i]!).toBeGreaterThanOrEqual(race.s[car]![i - 1]!);
-            expect(reach).toBeLessThan(race.track.halfWidth + race.track.kerbWidth + race.carWidth);
-            if (reach > race.track.halfWidth) expect(wentWide.some((incident) => time >= incident.start && time < incident.end + 3)).toBe(true);
+            expect(Math.abs(race.lateral[car]![i]!)).toBeLessThanOrEqual(barrier + 1e-12);
+            if (!spinning) expect(reach).toBeLessThan(race.track.halfWidth + race.track.kerbWidth + race.carWidth);
+            if (reach > race.track.halfWidth) expect(mistakes.some((incident) => time >= incident.start && time < incident.end + 3)).toBe(true);
           }
         }
       }
@@ -353,18 +357,57 @@ describe('Gran Premio', () => {
   });
 
   it('a veces alguien se va largo o hace un trompo y pierde tiempo', () => {
-    const incidents = [1, 2, 3, 4, 5].flatMap((seed) => {
-      const race = raceFor(layouts.zigzag, seed);
-      return race.incidents.map((incident) => ({ race, incident }));
-    });
-    const spin = incidents.find(({ incident }) => incident.kind === 'spin');
+    const incidents = [1, 2, 3, 4, 5].flatMap((seed) => raceFor(layouts.zigzag, seed).incidents);
 
-    expect(incidents.some(({ incident }) => incident.kind === 'wide')).toBe(true);
-    expect(spin).toBeDefined();
-    const { race, incident } = spin!;
-    const middle = Math.round(((incident.start + incident.end) / 2) * 60);
-    const speedInSpin = (race.s[incident.car]![middle + 1]! - race.s[incident.car]![middle]!) * 60;
-    expect(speedInSpin).toBeLessThan(race.carLength * 6);
+    expect(incidents.some((incident) => incident.kind === 'wide')).toBe(true);
+    expect(incidents.some((incident) => incident.kind === 'spin')).toBe(true);
+  });
+
+  it('el que hace un trompo no se clava: sigue con la inercia, se va hacia afuera de la curva y recién después se frena', () => {
+    const spins = [1, 2, 3, 4, 5, 6, 7, 8].flatMap((seed) => {
+      const race = raceFor(layouts.zigzag, seed);
+      return race.incidents.filter((incident) => incident.kind === 'spin').map((spin) => ({ race, spin }));
+    });
+    const speedAt = (race: Race, car: number, time: number) => (race.s[car]![Math.round(time * 60) + 1]! - race.s[car]![Math.round(time * 60)]!) * 60;
+    const afterContact = spins.filter(({ spin }) => spin.cause === 'contact');
+
+    expect(afterContact.length).toBeGreaterThan(3);
+    for (const { race, spin } of spins) {
+      const [from, settled] = [Math.round(spin.start * 60), Math.round(spin.settled! * 60)];
+      const entrySpeed = speedAt(race, spin.car, spin.start);
+      const slid = race.s[spin.car]![settled]! - race.s[spin.car]![from]!;
+      expect(spin.settled!).toBeGreaterThan(spin.start);
+      expect(spin.settled!).toBeLessThan(spin.end);
+      expect(speedAt(race, spin.car, spin.start + 0.1)).toBeGreaterThan(0.55 * entrySpeed);
+      expect(slid).toBeGreaterThan(0.25 * entrySpeed * (spin.settled! - spin.start));
+      expect(speedAt(race, spin.car, spin.settled! + 0.1)).toBeLessThan(race.carLength);
+      expect(carAt(race, spin.car, spin.end + 0.01).slide).toBeLessThan(0.5);
+      expect(carAt(race, spin.car, spin.settled! + 0.05).slide).toBe(0);
+    }
+    for (const { race, spin } of afterContact) {
+      const [from, settled] = [Math.round(spin.start * 60), Math.round(spin.settled! * 60)];
+      const outward = (race.lateral[spin.car]![settled]! - race.lateral[spin.car]![from]!) * spin.side;
+      const turned = carAt(race, spin.car, spin.settled! - 0.05).heading - carAt(race, spin.car, spin.start).heading;
+      const shoved = (race.lateral[spin.car]![from + 3]! - race.lateral[spin.car]![from]!) * spin.side;
+      const rivalBefore = speedAt(race, spin.other!, spin.start - 3 / 60);
+      const rivalAfter = speedAt(race, spin.other!, spin.start + 1 / 60);
+      expect(spin.side).not.toBe(0);
+      expect(shoved).toBeGreaterThan(0.006 * SCALE);
+      expect(rivalAfter).toBeLessThan(0.95 * rivalBefore);
+      expect(outward).toBeGreaterThan(race.carWidth);
+      expect(Math.abs(turned)).toBeGreaterThan(Math.PI);
+    }
+  });
+
+  it('en las curvas rápidas el auto se cruza hacia adentro y en las rectas va derecho', () => {
+    const race = raceFor(layouts.ring, 2);
+    const calm = (time: number) => !race.incidents.some((incident) => incident.car === 0 && time >= incident.start - 0.1 && time < incident.end + 0.1);
+    const poses = Array.from({ length: 600 }, (_, k) => race.lightsOut + 3 + k * 0.03).filter(calm).map((time) => carAt(race, 0, time));
+    const slides = poses.map((pose) => pose.slide);
+
+    expect(Math.max(...slides)).toBeGreaterThan(0.25);
+    expect(Math.min(...slides)).toBeLessThan(0.1);
+    slides.forEach((slide) => expect(slide).toBeLessThanOrEqual(1));
   });
 
   it('nunca hace un trompo de la nada: pisó la grava al irse largo o lo tocó el auto que tenía a la par', () => {

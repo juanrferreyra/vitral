@@ -1,4 +1,4 @@
-import type { Cue, SoundKind } from './cues';
+import type { Cue, LoopState, SoundKind } from './cues';
 
 /**
  * Sonidos sintetizados con Web Audio: sin archivos que descargar. Los navegadores solo dejan arrancar el audio dentro
@@ -51,6 +51,165 @@ export function playCues(cues: Cue[]): void {
     setTimeout(() => panner.disconnect(), (when - context.currentTime + LONGEST) * 1000);
   }
 }
+
+/** Un sonido continuo en marcha: se le dice en cada cuadro cómo tiene que sonar, y se apaga solo si dejan de avisarle. */
+interface Loop {
+  update(state: LoopState, now: number): void;
+  stop(now: number): void;
+}
+
+const running = new Map<string, Loop>();
+/** Cuánto tarda en seguir un cambio (s): sin esto, cada cuadro sería un escalón que se oye como un chasquido. */
+const GLIDE = 0.05;
+/** Si no llega un cuadro nuevo en este tiempo (pestaña oculta, dibujo trabado), el sonido se va apagando solo. */
+const WATCHDOG = 0.4;
+
+/** Sonidos continuos de este cuadro (ver SoundDirector.loops): arranca los nuevos, ajusta los que siguen y apaga el resto. */
+export function playLoops(states: LoopState[]): void {
+  const usable = context && output && noise && context.state === 'running';
+  if (!usable && !running.size) return;
+  const now = context!.currentTime;
+  const heard = new Set<string>();
+  for (const state of usable ? states : []) {
+    if (!(state.level > 0.001) && !running.has(state.id)) continue;
+    heard.add(state.id);
+    let loop = running.get(state.id);
+    if (!loop) running.set(state.id, (loop = LOOPS[state.kind](context!, output!, noise!, now)));
+    loop.update(state, now);
+  }
+  for (const [id, loop] of running) {
+    if (heard.has(id)) continue;
+    loop.stop(now);
+    running.delete(id);
+  }
+}
+
+/** Armazón común: una salida con paneo que sube y baja sin chasquidos, y las fuentes que se apagan con ella. */
+function loopBase(ctx: AudioContext, destination: AudioNode) {
+  const out = ctx.createGain();
+  const panner = ctx.createStereoPanner();
+  out.gain.value = 0;
+  out.connect(panner).connect(destination);
+  const sources: AudioScheduledSourceNode[] = [];
+  return {
+    out,
+    start<T extends AudioScheduledSourceNode>(source: T, now: number): T {
+      source.start(now);
+      sources.push(source);
+      return source;
+    },
+    level(value: number, pan: number, now: number) {
+      out.gain.cancelScheduledValues(now);
+      out.gain.setTargetAtTime(value, now, GLIDE);
+      out.gain.setTargetAtTime(0, now + WATCHDOG, 0.1);
+      panner.pan.setTargetAtTime(pan, now, GLIDE);
+    },
+    stop(now: number) {
+      out.gain.cancelScheduledValues(now);
+      out.gain.setTargetAtTime(0, now, GLIDE);
+      for (const source of sources) source.stop(now + 0.5);
+      setTimeout(() => panner.disconnect(), 700);
+    },
+  };
+}
+
+function noiseSource(ctx: AudioContext, buffer: AudioBuffer): AudioBufferSourceNode {
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  return source;
+}
+
+/** Armónicos de un motor: fuerte abajo, con un realce más arriba que le da el timbre metálico del escape. */
+const EXHAUST = [0, 1, 0.72, 0.5, 0.34, 0.3, 0.42, 0.2, 0.16, 0.22, 0.1, 0.08, 0.12, 0.05, 0.04, 0.05];
+let exhaust: PeriodicWave | null = null;
+
+const LOOPS: Record<LoopState['kind'], (ctx: AudioContext, destination: AudioNode, noise: AudioBuffer, now: number) => Loop> = {
+  /**
+   * Motor de carrera: las explosiones (de unos 150 Hz regulando a 520 al corte) con sus armónicos, una voz a la mitad
+   * que le da la aspereza de un motor de verdad, un filtro que se abre al acelerar y se cierra al levantar, el soplido
+   * del escape y, cuando derrapa, el chillido de las gomas.
+   */
+  engine(ctx, destination, noise, now) {
+    const base = loopBase(ctx, destination);
+    exhaust ??= ctx.createPeriodicWave(new Float32Array(EXHAUST.length), Float32Array.from(EXHAUST));
+    const body = ctx.createBiquadFilter();
+    body.type = 'lowpass';
+    body.Q.value = 1.4;
+    const drive = ctx.createGain();
+    drive.connect(body).connect(base.out);
+    const firing = base.start(ctx.createOscillator(), now);
+    firing.setPeriodicWave(exhaust);
+    firing.connect(drive);
+    const rough = base.start(ctx.createOscillator(), now);
+    const roughLevel = ctx.createGain();
+    rough.type = 'sawtooth';
+    roughLevel.gain.value = 0.35;
+    rough.connect(roughLevel).connect(drive);
+    // Un temblor de la afinación: sin él suena a órgano, no a motor.
+    const shake = base.start(ctx.createOscillator(), now);
+    const depth = ctx.createGain();
+    shake.frequency.value = 27 + Math.random() * 9;
+    depth.gain.value = 11;
+    shake.connect(depth);
+    depth.connect(firing.detune);
+    depth.connect(rough.detune);
+    const blow = ctx.createBiquadFilter();
+    const blowLevel = ctx.createGain();
+    blow.type = 'bandpass';
+    blow.Q.value = 0.7;
+    blowLevel.gain.value = 0;
+    base.start(noiseSource(ctx, noise), now).connect(blow).connect(blowLevel).connect(base.out);
+    const tyres = ctx.createBiquadFilter();
+    const tyresLevel = ctx.createGain();
+    tyres.type = 'bandpass';
+    tyres.Q.value = 14;
+    tyres.frequency.value = 2500 + Math.random() * 500;
+    tyresLevel.gain.value = 0;
+    base.start(noiseSource(ctx, noise), now).connect(tyres).connect(tyresLevel).connect(base.out);
+    let started = false;
+    return {
+      update(state, at) {
+        const frequency = (150 + 370 * state.rate) * state.pitch;
+        const set = (param: AudioParam, value: number, glide = GLIDE) => (started ? param.setTargetAtTime(value, at, glide) : param.setValueAtTime(value, at));
+        set(firing.frequency, frequency, 0.03);
+        set(rough.frequency, frequency / 2, 0.03);
+        set(body.frequency, 500 + (900 + 4200 * state.rate) * (0.25 + 0.75 * state.load), 0.08);
+        set(drive.gain, 0.045 + 0.075 * state.load, 0.08);
+        set(blow.frequency, 900 + 2600 * state.rate);
+        set(blowLevel.gain, 0.02 + 0.07 * state.rate * state.load);
+        set(tyresLevel.gain, 0.22 * state.squeal, 0.04);
+        base.level(state.level, state.pan, at);
+        started = true;
+      },
+      stop: base.stop,
+    };
+  },
+  /** Tribuna: un murmullo de mucha gente que se hace más fuerte y más agudo cuando se entusiasma. */
+  crowd(ctx, destination, noise, now) {
+    const base = loopBase(ctx, destination);
+    const voices = ctx.createBiquadFilter();
+    const swell = ctx.createGain();
+    voices.type = 'bandpass';
+    voices.Q.value = 0.6;
+    base.start(noiseSource(ctx, noise), now).connect(voices).connect(swell).connect(base.out);
+    // El murmullo sube y baja solo, despacio y sin ritmo fijo.
+    for (const [rate, amount] of [[0.37, 0.25], [0.83, 0.15]] as const) {
+      const wave = base.start(ctx.createOscillator(), now);
+      const by = ctx.createGain();
+      wave.frequency.value = rate;
+      by.gain.value = amount;
+      wave.connect(by).connect(swell.gain);
+    }
+    return {
+      update(state, at) {
+        voices.frequency.setTargetAtTime(650 + 900 * state.level, at, 0.3);
+        base.level(0.03 + 0.2 * state.level * state.level, state.pan, at);
+      },
+      stop: base.stop,
+    };
+  },
+};
 
 /** Lo más que dura un sonido (s): el trueno, que retumba un rato largo. */
 const LONGEST = 8;
@@ -156,10 +315,13 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
   goal(v, when) {
     v.notes('triangle', when, [NOTE(3), NOTE(7), NOTE(10), NOTE(15)], 0.1, 0.5, 0.18);
   },
-  /** Gomas que chirrían: un silbido agudo y áspero que tiembla y se apaga. */
-  skid(v, when) {
-    v.hiss(when, 0.7, 'bandpass', [[0, 2400], [0.3, 3100], [0.65, 1900]], 9, v.envelope(when, 0.4, 0.02, 0.65));
-    v.tone('sawtooth', when, 0.6, [[0, 1150], [0.25, 1350], [0.55, 900]], v.envelope(when, 0.025, 0.02, 0.55));
+  /** Gomas que chirrían: dos chillidos ásperos, uno más agudo que el otro, que tiemblan y bajan mientras el auto se frena. */
+  skid(v, when, pitch) {
+    const length = 0.9 / pitch;
+    for (const [frequency, level] of [[2300, 0.3], [3050, 0.2]] as const) {
+      v.hiss(when, length, 'bandpass', [[0, frequency * pitch], [0.25 * length, frequency * pitch * 1.12], [length, frequency * pitch * 0.72]], 16, v.shaped(when, [[0, 0], [0.04, level], [0.6 * length, level * 0.7], [length, 0]]));
+    }
+    v.hiss(when, length, 'bandpass', [[0, 900], [length, 500]], 0.8, v.shaped(when, [[0, 0], [0.05, 0.09], [length, 0]]));
   },
   /** Moneda: dos notas agudas y brillantes, la segunda más larga. */
   coin(v, when) {
@@ -264,11 +426,13 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
     v.hiss(when, 2.7, 'highpass', [[0, 1800]], 0.5, v.shaped(when, [[0, 0], [0.7, 0.05], [2, 0.05], [2.7, 0]]));
     v.hiss(when, 2.7, 'bandpass', [[0, 700]], 0.6, v.shaped(when, [[0, 0], [0.7, 0.035], [2, 0.035], [2.7, 0]]));
   },
+  /** Cada luz roja del semáforo: un pitido corto y seco. */
   light(v, when) {
-    v.tone('sine', when, 0.25, [[0, 660]], v.envelope(when, 0.3, 0.005, 0.22));
+    v.tone('square', when, 0.16, [[0, 880]], v.shaped(when, [[0, 0], [0.005, 0.07], [0.13, 0.07], [0.16, 0]]));
   },
+  /** Se apagan: no hay pitido, solo el golpe sordo de las luces al cortarse. */
   go(v, when) {
-    v.tone('sine', when, 0.6, [[0, 1320]], v.envelope(when, 0.35, 0.005, 0.55));
+    v.tone('sine', when, 0.12, [[0, 180], [0.1, 70]], v.envelope(when, 0.3, 0.003, 0.11));
   },
   /**
    * Auto que pasa: un V6 a unas 11.000 rpm (explosiones a ~600 Hz) con su chillido agudo y el silbido del turbo. El
@@ -299,15 +463,20 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => 
     v.tone('sine', when, 1.2, doppler(3.02), v.envelope(when, 0.025, 0.26, 1.1));
     v.hiss(when, 1.1, 'bandpass', [[0, 1800], [0.42, 1300], [1.05, 900]], 1.2, v.envelope(when, 0.06, 0.26, 1.05));
   },
-  /** Toque entre dos autos: un golpe seco de chapa con un tintineo metálico. */
+  /** Choque entre dos autos: el golpe sordo, la fibra de carbono que cruje y se astilla, y pedazos que caen. */
   bump(v, when) {
-    v.tone('sine', when, 0.2, [[0, 140], [0.15, 60]], v.envelope(when, 0.6, 0.003, 0.18));
-    v.hiss(when, 0.15, 'highpass', [[0, 2500]], 0.7, v.envelope(when, 0.35, 0.002, 0.12));
-    for (const frequency of [1170, 1730, 2610]) v.tone('sine', when, 0.4, [[0, frequency]], v.envelope(when, 0.05, 0.003, 0.35));
+    v.tone('sine', when, 0.25, [[0, 150], [0.2, 48]], v.envelope(when, 0.7, 0.003, 0.22));
+    v.hiss(when, 0.35, 'lowpass', [[0, 3200], [0.3, 500]], 0.7, v.envelope(when, 0.55, 0.002, 0.3));
+    v.hiss(when, 0.2, 'highpass', [[0, 3500]], 0.7, v.envelope(when, 0.3, 0.002, 0.16));
+    for (let k = 0; k < 7; k++) {
+      const start = when + 0.05 + Math.random() * 0.45;
+      v.hiss(start, 0.05, 'bandpass', [[0, 1800 + Math.random() * 4000]], 5, v.envelope(start, 0.07 + 0.1 * Math.random(), 0.001, 0.045));
+    }
   },
-  /** Llegada: fanfarria y un público que festeja. */
+  /** Llegada: fanfarria y la ovación, que sube de golpe y se apaga despacio. */
   finish(v, when) {
     v.notes('triangle', when, [NOTE(-2), NOTE(2), NOTE(5), NOTE(10)], 0.12, 0.7, 0.2);
-    v.hiss(when, 1.8, 'bandpass', [[0, 1100], [1.7, 900]], 0.8, v.envelope(when, 0.2, 0.25, 1.8));
+    v.hiss(when, 3.4, 'bandpass', [[0, 900], [0.5, 1500], [3.3, 1000]], 0.6, v.shaped(when, [[0, 0], [0.35, 0.22], [1.6, 0.16], [3.4, 0]]));
+    v.hiss(when, 3, 'bandpass', [[0, 2600], [2.9, 2000]], 1.2, v.shaped(when, [[0, 0], [0.5, 0.06], [3, 0]]));
   },
 };

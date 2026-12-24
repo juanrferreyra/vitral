@@ -1,18 +1,20 @@
 import * as THREE from 'three';
 import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import type { Content, SceneTap } from '@vitral/shared/protocol';
-import type { SoundEvent } from '../../audio/cues';
+import type { SoundEvent, SoundLoop } from '../../audio/cues';
 import type { Layer } from '../../render/warpedRenderer';
 import { circle, ColoredShapes, material, node, polygon, rect, sceneBuilder } from '../draw';
+import { carModel, carShadow } from './car';
 import { seededRandom } from '../random';
-import { buildEnvironment, SUN } from './environment';
-import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, MAX_BOOSTS, plausibleBoosts, standings, type Incident, type Race } from './race';
+import { buildEnvironment, GRASS, SUN } from './environment';
+import { buildRace, carAt, CARS, fastestLapAt, leaderLaps, MAX_BOOSTS, plausibleBoosts, RUNOFF, standings, type Race } from './race';
 import { trackAt } from './track';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
 
 const CAR_COLORS = ['#ff3b47', '#2f8cff', '#ffd23f', '#22d68a', '#b86bff'];
 const HELMETS = ['#ffffff', '#ffd23f', '#1b1d22', '#ffffff', '#ffd23f'];
+const ACCENTS = ['#f2f4f7', '#ff8a2a', '#1b1d22', '#f2f4f7', '#22e0d0'];
 const CAR_NAMES = ['rojo', 'azul', 'amarillo', 'verde', 'violeta'];
 /** Lo que se suma a la primera carrera para que entre una con turbos y trompos de más antes de la siguiente. */
 export const CYCLE_MARGIN = 4;
@@ -23,87 +25,44 @@ const LAMP_OFF = new THREE.Color('#3a0d12');
 const DOT_ON = new THREE.Color('#f2f4f7');
 const DOT_OFF = new THREE.Color('#2a2d33');
 const FASTEST_LAP = '#b84dff';
-const SMOKE_PUFFS = 6;
-const SMOKE_SECONDS = 0.9;
+/** Humo de gomas y polvo: cada auto deja una estela de nubes, una cada SMOKE_EVERY segundos, mientras derrapa. */
+const SMOKE_PUFFS = 9;
+const SMOKE_EVERY = 0.07;
+const SMOKE_SECONDS = 0.6;
+const SMOKE_FROM = 0.4;
+const TYRE_SMOKE = new THREE.Color('#dcdde0');
+const DUST = new THREE.Color('#c9b27c');
+const ASPHALT = '#42454c';
+const RUBBER = '#33363c';
+/** Marchas: a qué fracción de la velocidad máxima se pasa a la siguiente. Entre cambio y cambio suben las vueltas. */
+const GEARS = [0, 0.22, 0.36, 0.5, 0.63, 0.75, 0.86, 0.97, 1.4];
+/** Lo que dura el festejo de la tribuna después de la llegada, y cuánto la entusiasma un cambio de puestos. */
+const CHEER_SECONDS = 5;
+
+/** Semilla de cada carrera: la primera es la de la sala y las siguientes salen de ella, así ninguna se repite. */
+export const raceSeed = (seed: number, cycleIndex: number) => (cycleIndex <= 0 ? seed : (seed ^ Math.imul(cycleIndex, 0x9e3779b1)) >>> 0);
+
+/** Vueltas del motor (0 a 1) según la velocidad: suben dentro de cada marcha y caen al pasar a la siguiente. */
+export function revsAt(speed: number, topSpeed: number): number {
+  const u = Math.max(0, speed / topSpeed);
+  let gear = 0;
+  while (gear < GEARS.length - 2 && u >= GEARS[gear + 1]!) gear++;
+  const low = gear === 0 ? 0.2 : 0.55;
+  return Math.min(1, low + ((1 - low) * (u - GEARS[gear]!)) / (GEARS[gear + 1]! - GEARS[gear]!));
+}
 const SKID_SECONDS = 0.6;
 const SKID_OPACITY = 0.55;
 const SHADOW_OPACITY = 0.28;
 /** Lo que se suma al orden de dibujo de lo que va por arriba del puente, para quedar encima del tablero. */
 const OVER_BRIDGE = 1_000_000;
-const CONTACT_SPARKS = 8;
+const CONTACT_SPARKS = 16;
 const SPARK_SECONDS = 0.45;
 const BOOST_FLAME = '#7cf4ff';
 
-interface CarModel {
-  car: THREE.Object3D;
-  /** Ruedas delanteras: doblan alrededor de su centro. */
-  steering: THREE.Object3D[];
-  /** Franjas del dibujo de las gomas: avanzan con lo que rueda el auto, dentro de su rueda. */
-  treads: { bar: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; from: number; span: number; offset: number }[];
-}
-
-/** Auto de Fórmula visto desde arriba, con la trompa hacia +x. */
-function carModel(length: number, width: number, color: string, helmet: string): CarModel {
-  const car = node();
-  const L = length;
-  const W = width;
-  const steering: THREE.Object3D[] = [];
-  const treads: CarModel['treads'] = [];
-  const part = (geometry: THREE.BufferGeometry, paint: string, opacity = 1) => car.add(new THREE.Mesh(geometry, material(paint, opacity)));
-  for (const [x0, x1, front] of [[-0.42, -0.2, false], [0.2, 0.36, true]] as const) {
-    for (const side of [-1, 1]) {
-      const wheel = node();
-      wheel.position.set(((x0 + x1) / 2) * L, side * 0.4 * W, 0);
-      car.add(wheel);
-      const [half, thick, bar] = [((x1 - x0) / 2) * L, 0.1 * W, 0.025 * L];
-      wheel.add(new THREE.Mesh(rect(-half, -thick, half, thick), material('#15161a')));
-      for (const offset of [0, 0.5]) {
-        const tread = new THREE.Mesh(rect(-bar, -thick, bar, thick), material('#454a54'));
-        wheel.add(tread);
-        treads.push({ bar: tread, from: -half + bar, span: 2 * (half - bar), offset });
-      }
-      if (front) steering.push(wheel);
-    }
-  }
-  part(rect(-0.5 * L, -0.42 * W, -0.38 * L, 0.42 * W), '#1b1d22');
-  part(
-    polygon([
-      { x: -0.4 * L, y: 0 },
-      { x: -0.4 * L, y: -0.2 * W },
-      { x: -0.12 * L, y: -0.32 * W },
-      { x: 0.12 * L, y: -0.2 * W },
-      { x: 0.46 * L, y: -0.07 * W },
-      { x: 0.46 * L, y: 0.07 * W },
-      { x: 0.12 * L, y: 0.2 * W },
-      { x: -0.12 * L, y: 0.32 * W },
-      { x: -0.4 * L, y: 0.2 * W },
-    ]),
-    color,
-  );
-  part(rect(0.4 * L, -0.45 * W, 0.5 * L, 0.45 * W), color);
-  part(rect(0.16 * L, -0.05 * W, 0.4 * L, 0.05 * W), '#ffffff', 0.85);
-  car.add(circle(0.13 * W, helmet, -0.04 * L, 0));
-  return { car, steering, treads };
-}
-
 /**
- * Sombra del auto: su silueta en franjas que no se pisan, para que la transparencia no oscurezca dos veces donde se
- * superpondrían dos piezas.
- */
-function carShadow(length: number, width: number): THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> {
-  const shapes = new ColoredShapes();
-  const bands = [[-0.5, -0.42, 0.42], [-0.42, -0.2, 0.5], [-0.2, 0.2, 0.32], [0.2, 0.36, 0.5], [0.36, 0.4, 0.1], [0.4, 0.5, 0.45]] as const;
-  for (const [x0, x1, half] of bands) {
-    const [a, b] = [x0 * length, x1 * length];
-    const h = half * width;
-    shapes.quad([{ x: a, y: -h }, { x: b, y: -h }, { x: b, y: h }, { x: a, y: h }], '#000000');
-  }
-  return shapes.mesh();
-}
-
-/**
- * Gran Premio: autos que corren por un circuito que pasa por todas las pantallas. La carrera se simula entera al
- * cargar la escena, igual en cada pantalla; después cada una solo la reproduce según el reloj de la sala.
+ * Gran Premio: autos que corren por un circuito que pasa por todas las pantallas. Cada carrera se simula entera antes
+ * de largar, igual en cada pantalla, y es distinta de la anterior; después cada una solo la reproduce según el reloj
+ * de la sala.
  */
 export function grandPrixLayer(content: SceneContent): Layer | null {
   const plainRace = buildRace(content.path, content.scale, content.seed, { extend: CYCLE_MARGIN });
@@ -125,7 +84,35 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   const asphalt = new ColoredShapes();
   for (let i = 0; i < track.count; i++) {
     const [a, b] = [samples[i]!, samples[i + 1]!];
-    asphalt.quad([offset(a, -track.halfWidth), offset(b, -track.halfWidth), offset(b, track.halfWidth), offset(a, track.halfWidth)], '#3a3e46');
+    asphalt.quad([offset(a, -track.halfWidth), offset(b, -track.halfWidth), offset(b, track.halfWidth), offset(a, track.halfWidth)], ASPHALT);
+  }
+  // Por donde pasan todos queda la goma: una franja más oscura sobre la trazada, que se funde hacia los costados.
+  const rubber = 0.42 * track.halfWidth;
+  const within = (lateral: number) => Math.max(-track.halfWidth, Math.min(track.halfWidth, lateral));
+  for (let i = 0; i < track.count; i++) {
+    const [a, b] = [samples[i]!, samples[i + 1]!];
+    const [la, lb] = [race.line[i]!, race.line[(i + 1) % track.count]!];
+    for (const side of [-1, 1]) {
+      const [a0, b0, a1, b1] = [offset(a, within(la)), offset(b, within(lb)), offset(a, within(la + side * rubber)), offset(b, within(lb + side * rubber))];
+      asphalt.triangle(a0, b0, b1, RUBBER, RUBBER, ASPHALT);
+      asphalt.triangle(a0, b1, a1, RUBBER, ASPHALT, ASPHALT);
+    }
+  }
+  // Parches de asfalto más nuevo o más gastado, y la línea blanca de cada borde.
+  for (let k = 0; k < Math.round(track.length / (0.5 * S)); k++) {
+    const from = Math.floor(random() * track.count);
+    const [l0, tone] = [(random() * 1.3 - 1) * track.halfWidth, random() < 0.5 ? '#3c3f46' : '#484b52'];
+    for (let i = from; i < from + 4 + Math.floor(random() * 10); i++) {
+      const [a, b] = [samples[i % track.count]!, samples[(i % track.count) + 1]!];
+      asphalt.quad([offset(a, l0), offset(b, l0), offset(b, l0 + 0.7 * track.halfWidth), offset(a, l0 + 0.7 * track.halfWidth)], tone);
+    }
+  }
+  for (let i = 0; i < track.count; i++) {
+    const [a, b] = [samples[i]!, samples[i + 1]!];
+    for (const side of [-1, 1]) {
+      const [l0, l1] = [side * (track.halfWidth - 0.007 * S), side * (track.halfWidth - 0.002 * S)];
+      asphalt.quad([offset(a, l0), offset(b, l0), offset(b, l1), offset(a, l1)], '#e4e6ea');
+    }
   }
   add(root, asphalt.mesh());
 
@@ -159,6 +146,9 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     const [a, b] = [startAt(slot.s + race.carLength * 0.55), startAt(slot.s + race.carLength * 0.55 + 0.006 * S)];
     const [l0, l1] = [slot.lateral - race.carWidth * 0.8, slot.lateral + race.carWidth * 0.8];
     checker.quad([offset(a, l0), offset(a, l1), offset(b, l1), offset(b, l0)], '#e6e8eb');
+    // Los costados del cajón de largada, hacia atrás.
+    const back = startAt(slot.s + race.carLength * 0.25);
+    for (const l of [l0, l1 - 0.004 * S]) checker.quad([offset(back, l), offset(back, l + 0.004 * S), offset(a, l + 0.004 * S), offset(a, l)], '#e6e8eb');
   }
   add(root, checker.mesh());
 
@@ -179,14 +169,16 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   };
   const inner = nearestOtherStretch(-1) < nearestOtherStretch(1) ? -1 : 1;
   const centroid = { x: track.x.reduce((sum, v) => sum + v, 0) / track.count, y: track.y.reduce((sum, v) => sum + v, 0) / track.count };
-  const besideStart = (side: number) => (size: number) => offset(start, side * (track.halfWidth + kerb + 2.3 * size));
+  // Más allá de la escapatoria: un auto que hace un trompo no puede terminar encima del tablero.
+  const reachable = track.halfWidth + kerb + RUNOFF * S + race.carLength / 2;
+  const besideStart = (side: number) => (size: number) => offset(start, side * (reachable + 2.3 * size));
   const along = { x: -start.ny, y: start.nx };
   const panelFits = (center: Vec2, size: number) => {
     for (const u of [-5.4, -2.7, 0, 2.7, 5.4]) {
       for (const v of [-2, 0, 2]) {
         const corner = { x: center.x + along.x * u * size + start.nx * v * size, y: center.y + along.y * u * size + start.ny * v * size };
         for (let i = 0; i < track.count; i++) {
-          if (Math.hypot(track.x[i]! - corner.x, track.y[i]! - corner.y) < track.halfWidth + kerb + 0.2 * size) return false;
+          if (Math.hypot(track.x[i]! - corner.x, track.y[i]! - corner.y) < reachable + 0.2 * size) return false;
         }
       }
     }
@@ -263,8 +255,10 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   const skidsFor = (r: Race) =>
     r.incidents.map((incident) => {
       const strips = new ColoredShapes();
-      const steps = 10;
-      const length = Math.min(SKID_SECONDS, incident.end - incident.start);
+      // En un trompo las gomas marcan todo lo que desliza: como el auto gira, las huellas salen en rulos.
+      const spin = incident.kind === 'spin';
+      const length = spin ? (incident.settled ?? incident.end) - incident.start : Math.min(SKID_SECONDS, incident.end - incident.start);
+      const steps = spin ? Math.max(10, Math.ceil(length / 0.03)) : 10;
       for (let k = 0; k < steps; k++) {
         const [a, b] = [carAt(r, incident.car, incident.start + (k * length) / steps), carAt(r, incident.car, incident.start + ((k + 1) * length) / steps)];
         for (const wheel of [-wheels, wheels]) {
@@ -281,7 +275,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   const sun = { x: SUN.x * 0.13 * race.carLength, y: SUN.y * 0.13 * race.carLength };
   const shadows = Array.from({ length: CARS }, () => add(root, carShadow(race.carLength, race.carWidth)));
   const cars = Array.from({ length: CARS }, (_, i) => {
-    const { car, steering, treads } = carModel(race.carLength, race.carWidth, CAR_COLORS[i]!, HELMETS[i]!);
+    const { car, steering, treads } = carModel(race.carLength, race.carWidth, CAR_COLORS[i]!, ACCENTS[i]!, HELMETS[i]!);
     add(root, car);
     // El dibujo de las gomas tiene su propia opacidad (se borronea con la velocidad): queda fuera del desvanecido común.
     const ownOpacity = new Set<THREE.Material>(treads.map(({ bar }) => bar.material));
@@ -293,13 +287,16 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     const brake = add(car, new THREE.Mesh(rect(-0.6 * race.carLength, -0.16 * race.carWidth, -0.5 * race.carLength, 0.16 * race.carWidth), material('#ff2a2a')));
     const flame = add(car, new THREE.Mesh(polygon([{ x: -0.52 * race.carLength, y: -0.12 * race.carWidth }, { x: -0.88 * race.carLength, y: 0 }, { x: -0.52 * race.carLength, y: 0.12 * race.carWidth }]), material(BOOST_FLAME)));
     flame.visible = false;
+    // Chispas del fondo plano contra el asfalto, a fondo en las rectas.
+    const scrapes = [0, 1, 2].map((k) => add(car, circle(race.carWidth * 0.07, k % 2 ? '#ffd23f' : '#fff3c4', (-0.52 - 0.13 * k) * race.carLength, 0)));
     const parts: THREE.Object3D[] = [shadows[i]!];
     car.traverse((part) => parts.push(part));
-    return { car, materials, opacities: materials.map((m) => m.opacity), brake, flame, steering, treads, parts, baseOrders: parts.map((part) => part.renderOrder) };
+    return { car, materials, opacities: materials.map((m) => m.opacity), brake, flame, scrapes, steering, treads, parts, baseOrders: parts.map((part) => part.renderOrder) };
   });
 
-  const puffBorn = (incident: Incident, puff: number) =>
-    incident.start + (puff * (incident.kind === 'spin' ? incident.end - incident.start : SKID_SECONDS)) / SMOKE_PUFFS;
+  // Humo y polvo: no se guarda nada entre cuadros; cada nube sabe cuándo nació y se pregunta cómo iba el auto entonces.
+  const puffs = Array.from({ length: CARS }, () => Array.from({ length: SMOKE_PUFFS }, () => add(root, circle(race.carWidth * 0.8, TYRE_SMOKE, 0, 0, 0))));
+  const puffOrder = puffs.map((own) => own.map((puff) => puff.renderOrder));
   const effectSlot = reserve(root);
   // Las chispas salen de un sorteo propio de cada roce: así son iguales en todas las pantallas, aunque cada una haya
   // rearmado la carrera una cantidad distinta de veces.
@@ -313,9 +310,11 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       const sparks = Array.from({ length: CONTACT_SPARKS }, (_, k) => {
         const angle = (k / CONTACT_SPARKS) * Math.PI * 2 + scatter() * 0.6;
         const speed = (0.6 + scatter() * 0.8) * r.carLength * 2.2;
-        const mesh = circle(r.carWidth * 0.14, k % 2 ? '#ffd23f' : '#fff6d5');
+        // Una de cada cuatro no es chispa sino un pedazo de carrocería, más grande y más lento.
+        const debris = k % 4 === 3;
+        const mesh = circle(r.carWidth * (debris ? 0.2 : 0.12), debris ? (k % 8 === 3 ? CAR_COLORS[incident.car]! : '#1d1f25') : k % 2 ? '#ffd23f' : '#fff6d5');
         mesh.visible = false;
-        return { mesh, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed };
+        return { mesh, vx: Math.cos(angle) * speed * (debris ? 0.6 : 1), vy: Math.sin(angle) * speed * (debris ? 0.6 : 1) };
       });
       return [{ time: incident.start, at, sparks, lifted }];
     });
@@ -362,7 +361,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   const confetti = add(root, new THREE.Points(confettiGeometry, confettiMaterial));
 
   // Las luces suenan donde está el semáforo (o en la grilla, si quedó fuera de las pantallas), la llegada en la meta y
-  // las gomas donde alguien se equivoca; cada auto, al entrar a una pantalla.
+  // las gomas donde alguien se equivoca; el motor de cada auto, mientras está en la pantalla.
   const lightsAt = onScreen(placement.center) ? placement.center : start;
   const winnerOf = (r: Race) => {
     const car = r.podium[0];
@@ -377,7 +376,8 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       ...r.lightsOn.map((time): SoundEvent => ({ kind: 'light', time, at: lightsAt })),
       { kind: 'go', time: r.lightsOut, at: lightsAt },
       ...(Number.isFinite(winnerTime) ? [{ kind: 'finish' as const, time: winnerTime, at: start }] : []),
-      ...r.incidents.map((incident): SoundEvent => ({ kind: 'skid', time: incident.start, at: carAt(r, incident.car, incident.start).position })),
+      // Un trompo chilla más largo y más grave que una frenada pasada.
+      ...r.incidents.map((incident): SoundEvent => ({ kind: 'skid', time: incident.start, at: carAt(r, incident.car, incident.start).position, pitch: incident.kind === 'spin' ? 0.8 : 1.15 })),
       ...r.incidents.flatMap((incident): SoundEvent[] => {
         if (incident.other === undefined) return [];
         const [a, b] = [carAt(r, incident.car, incident.start).position, carAt(r, incident.other, incident.start).position];
@@ -392,17 +392,30 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   // simulan lo mismo con la misma lista; como un toque hace efecto un poco en el futuro, casi siempre llega antes.
   let taps: SceneTap[] = [];
   const tapped = new Map<number, { key: string; race: Race }>();
+  // La carrera de cada vuelta sin turbos: otra semilla, así que otra grilla, otros pilotos y otros errores, pero la
+  // misma duración que la primera para que todas las pantallas sepan cuándo larga cada una.
+  const bases = new Map<number, Race>([[0, plainRace]]);
+  const baseFor = (cycleIndex: number): Race => {
+    const index = Math.max(0, cycleIndex);
+    const known = bases.get(index);
+    if (known) return known;
+    const built = buildRace(content.path, content.scale, raceSeed(content.seed, index), { until: cycle }) ?? plainRace;
+    bases.set(index, built);
+    for (const old of bases.keys()) if (old !== 0 && Math.abs(old - index) > 1) bases.delete(old);
+    return built;
+  };
   const raceFor = (cycleIndex: number): Race => {
     const from = cycleIndex * cycle;
+    const base = baseFor(cycleIndex);
     const own = taps.filter((tap) => tap.at >= from && tap.at < from + cycle).map((tap) => ({ car: tap.device % CARS, time: tap.at - from }));
     // Cada carrera se simula entera desde la largada, y en un celular eso tarda: un toque que no cambia los turbos
     // (antes de la largada, encima de otro, de más) no la vuelve a simular.
-    const boosts = plausibleBoosts(own, plainRace.lightsOut);
-    if (!boosts.length) return plainRace;
+    const boosts = plausibleBoosts(own, base.lightsOut);
+    if (!boosts.length) return base;
     const key = JSON.stringify(boosts);
     const known = tapped.get(cycleIndex);
     if (known?.key === key) return known.race;
-    const built = buildRace(content.path, content.scale, content.seed, { taps: own, until: cycle }) ?? plainRace;
+    const built = buildRace(content.path, content.scale, raceSeed(content.seed, cycleIndex), { taps: own, until: cycle }) ?? base;
     tapped.set(cycleIndex, { key, race: built });
     for (const old of tapped.keys()) if (old < cycleIndex - 1) tapped.delete(old);
     return built;
@@ -411,11 +424,18 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     const cycleIndex = Math.floor(time / cycle);
     return { r: raceFor(cycleIndex), t: time - cycleIndex * cycle };
   };
+  /** Cuánto se entusiasma la tribuna, de 0 a 1: murmura antes de largar, grita en cada cambio de puestos y estalla en la llegada. */
+  const excitementAt = (r: Race, t: number) => {
+    if (t < r.lightsOut) return 0.2;
+    const sinceWin = t - winnerOf(r).winnerTime;
+    if (sinceWin >= 0) return Math.max(0.35, 1 - 0.65 * (sinceWin / CHEER_SECONDS));
+    const [now, before] = [standings(r, t), standings(r, t - 1.2)];
+    return now.some((car, position) => before[position] !== car) ? 0.75 : 0.4;
+  };
   const boostingAt = (r: Race, car: number, t: number) => r.boosts.some((boost) => boost.car === car && t >= boost.start && t < boost.end);
 
   // Lo que depende de cómo salió la carrera se rearma cuando un turbo la cambia, en su lugar del orden de dibujo.
   let skids: ReturnType<typeof skidsFor> = [];
-  let smoke: THREE.Mesh[] = [];
   let contacts: ReturnType<typeof contactsFor> = [];
   let { winner, winnerTime } = winnerOf(race);
   let decorated: Race | null = null;
@@ -426,14 +446,8 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
     skids = skidsFor(r);
     skidSlot.set(skids.map(({ mesh }) => mesh));
     skids.forEach(({ mesh, lifted }) => lifted && (mesh.renderOrder += OVER_BRIDGE));
-    smoke = r.incidents.flatMap(() => Array.from({ length: SMOKE_PUFFS }, () => circle(r.carWidth, '#d9dadc', 0, 0, 0)));
     contacts = contactsFor(r);
-    effectSlot.set([...smoke, ...contacts.flatMap(({ sparks }) => sparks.map(({ mesh }) => mesh))]);
-    r.incidents.forEach((incident, k) => {
-      for (let puff = 0; puff < SMOKE_PUFFS; puff++) {
-        if (onBridge(carAt(r, incident.car, puffBorn(incident, puff)).distance)) smoke[k * SMOKE_PUFFS + puff]!.renderOrder += OVER_BRIDGE;
-      }
-    });
+    effectSlot.set(contacts.flatMap(({ sparks }) => sparks.map(({ mesh }) => mesh)));
     contacts.forEach(({ sparks, lifted }) => lifted && sparks.forEach(({ mesh }) => (mesh.renderOrder += OVER_BRIDGE)));
   };
   decorate(plainRace);
@@ -441,7 +455,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
   return {
     object: root,
     animated: true,
-    background: '#123a20',
+    background: GRASS,
     audio: {
       events(from, to) {
         const found: SoundEvent[] = [];
@@ -453,14 +467,26 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
         }
         return found;
       },
-      movers(time) {
+      loops(time) {
         const { r, t } = at(time);
-        return Array.from({ length: CARS }, (_, i) => ({
-          id: `car${i}`,
-          kind: 'car' as const,
-          at: t > r.lightsOut && t < r.finish[i]! ? carAt(r, i, t).position : null,
-          pitch: 0.94 + i * 0.03,
-        }));
+        const fade = Math.max(0, Math.min(1, t / 0.4, (r.period - t) / 0.7));
+        const engines = Array.from({ length: CARS }, (_, i): SoundLoop => {
+          const pose = carAt(r, i, t);
+          const waiting = t < r.lightsOut;
+          // En la grilla aceleran en vacío, cada uno a su ritmo; en carrera las vueltas siguen a la velocidad y las marchas.
+          const blip = Math.max(0, Math.sin(t * (4 + 0.5 * i) + i * 1.7));
+          return {
+            id: `car${i}`,
+            kind: 'engine',
+            at: pose.position,
+            level: 0.85 * fade * (t >= r.finish[i]! ? 0.7 : 1),
+            rate: waiting ? 0.12 + 0.6 * blip * blip * (t >= r.lightsOn[0]! ? 1 : 0.35) : pose.slide >= 1 ? 0.25 : revsAt(pose.speed, r.topSpeed),
+            load: waiting ? 0.6 : pose.braking || pose.slide >= 1 ? 0.12 : 1,
+            squeal: waiting ? 0 : Math.max(0, Math.min(1, (pose.slide - 0.35) / 0.5)),
+            pitch: 0.92 + i * 0.04,
+          };
+        });
+        return environment.stand ? [...engines, { id: 'crowd', kind: 'crowd', at: environment.stand, level: fade * excitementAt(r, t) }] : engines;
       },
     },
     interaction: {
@@ -487,7 +513,10 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       // Aparecen en la grilla al empezar y se desvanecen al final, antes de volver a empezar.
       const fade = Math.max(0, Math.min(1, t / 0.4, (race.period - t) / 0.7));
 
-      cars.forEach(({ car, materials, opacities, brake, flame, steering, treads, parts, baseOrders }, i) => {
+      // La carrera que viene se simula mientras esta se apaga: un tirón ahí no se nota.
+      if (t > cycle - 1.5) baseFor(Math.floor(time / cycle) + 1);
+      let passing = 0;
+      cars.forEach(({ car, materials, opacities, brake, flame, scrapes, steering, treads, parts, baseOrders }, i) => {
         const pose = carAt(race, i, t);
         const lift = onBridge(pose.distance) ? OVER_BRIDGE : 0;
         parts.forEach((part, k) => (part.renderOrder = baseOrders[k]! + lift));
@@ -501,6 +530,25 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
         brake.visible = pose.braking && fade > 0.5;
         flame.visible = boostingAt(race, i, t) && fade > 0.5;
         flame.scale.x = 1 + 0.25 * Math.sin(t * 40 + i);
+        scrapes.forEach((scrape, k) => {
+          scrape.visible = fade > 0.5 && pose.speed > 0.93 * race.topSpeed && Math.sin(t * 43 + i * 5 + k * 2.1) > 0.35;
+          scrape.position.y = Math.sin(t * 61 + k * 1.7) * 0.12 * race.carWidth;
+        });
+        if (environment.stand && Math.hypot(pose.position.x - environment.stand.x, pose.position.y - environment.stand.y) < 0.35 * S) passing = 1;
+        puffs[i]!.forEach((puff, k) => {
+          const born = (Math.floor(t / SMOKE_EVERY) - k) * SMOKE_EVERY;
+          const age = t - born;
+          const then = born > 0 && age < SMOKE_SECONDS ? carAt(race, i, born) : null;
+          puff.visible = !!then && then.slide > SMOKE_FROM;
+          if (!then || !puff.visible) return;
+          // Sale de las ruedas de atrás y se queda donde nació, agrandándose; afuera del asfalto es polvo.
+          puff.position.set(then.position.x - Math.cos(then.heading) * 0.3 * race.carLength, then.position.y - Math.sin(then.heading) * 0.3 * race.carLength, 0);
+          puff.scale.setScalar(0.5 + age * 2.4);
+          puff.renderOrder = puffOrder[i]![k]! + (onBridge(then.distance) ? OVER_BRIDGE : 0);
+          const paint = puff.material as THREE.MeshBasicMaterial;
+          paint.color.copy(Math.abs(then.lateral) > track.halfWidth + 0.5 * kerb ? DUST : TYRE_SMOKE);
+          paint.opacity = 0.42 * Math.min(1, (then.slide - SMOKE_FROM) / 0.3) * (1 - age / SMOKE_SECONDS) * fade;
+        });
         steering.forEach((wheel) => (wheel.rotation.z = pose.steer));
         // Rápido, el dibujo giraría más de lo que muestra un cuadro y parecería ir para atrás: se borronea, como en la tele.
         const rolling = Math.max(0, Math.min(1, 1 - (pose.speed - 0.05 * S) / (0.13 * S)));
@@ -519,21 +567,6 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
         mesh.visible = drawn > 0;
         mesh.geometry.setDrawRange(0, drawn * 12);
       }
-
-      race.incidents.forEach((incident, k) => {
-        for (let puff = 0; puff < SMOKE_PUFFS; puff++) {
-          // Al irse largo humea la frenada; en un trompo, todo el giro.
-          const born = puffBorn(incident, puff);
-          const age = t - born;
-          const cloud = smoke[k * SMOKE_PUFFS + puff]!;
-          cloud.visible = age >= 0 && age < SMOKE_SECONDS;
-          if (!cloud.visible) continue;
-          const at = carAt(race, incident.car, born).position;
-          cloud.position.set(at.x, at.y, 0);
-          cloud.scale.setScalar(0.45 + age * 0.9);
-          (cloud.material as THREE.MeshBasicMaterial).opacity = 0.4 * (1 - age / SMOKE_SECONDS) * fade;
-        }
-      });
 
       for (const { time: hit, at, sparks } of contacts) {
         const age = t - hit;
@@ -577,7 +610,7 @@ export function grandPrixLayer(content: SceneContent): Layer | null {
       flag.rotation.z = 0.08 * Math.sin(t * 5);
 
       const sinceWin = t - winnerTime;
-      environment.update(t, sinceWin >= 0 ? fade : 0);
+      environment.update(t, sinceWin >= 0 && sinceWin < CHEER_SECONDS ? fade : 0, passing);
       const ringMaterial = winnerRing.material as THREE.MeshBasicMaterial;
       if (winner !== undefined && sinceWin >= 0) {
         const pose = carAt(race, winner, t);

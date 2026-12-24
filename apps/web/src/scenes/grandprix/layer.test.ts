@@ -3,8 +3,8 @@ import type { Vec2 } from '@vitral/shared/geometry';
 import { TAP_LEAD_MS } from '@vitral/shared/protocol';
 import { sceneContent } from '../../director/framing';
 import { sceneLayer } from '../index';
-import { CYCLE_MARGIN } from './index';
-import { buildRace, MAX_BOOSTS } from './race';
+import { CYCLE_MARGIN, raceSeed, revsAt } from './index';
+import { buildRace, carAt, CARS, MAX_BOOSTS } from './race';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -95,5 +95,74 @@ describe('toques en el Gran Premio', () => {
 
     expect(differences).toEqual([]);
     expect(turbosShow).toBe(true);
+  });
+});
+
+describe('carreras del Gran Premio', () => {
+  it('cada carrera sale de otra semilla: cambian la grilla, los pilotos y el resultado, y todas terminan antes de que largue la siguiente', () => {
+    const content = sceneContent('grandprix', row, 42);
+    const first = buildRace(content.path, content.scale, content.seed, { extend: CYCLE_MARGIN })!;
+    const races = Array.from({ length: 12 }, (_, cycleIndex) => buildRace(content.path, content.scale, raceSeed(content.seed, cycleIndex), { until: first.period })!);
+    const gridOf = (race: typeof first) => Array.from({ length: CARS }, (_, car) => race.s[car]![0]!.toFixed(6)).join();
+    const lastArrivals = races.map((race) => Math.max(...race.finish));
+
+    expect(raceSeed(content.seed, 0)).toBe(content.seed);
+    expect(new Set(races.map((_, cycleIndex) => raceSeed(content.seed, cycleIndex))).size).toBe(races.length);
+    expect(races[0]!.podium).toEqual(first.podium);
+    expect(new Set(races.map((race) => race.podium.join())).size).toBeGreaterThan(6);
+    expect(new Set(races.map(gridOf)).size).toBeGreaterThan(6);
+    races.forEach((race) => expect(race.period).toBe(first.period));
+    lastArrivals.forEach((arrival) => expect(arrival).toBeLessThan(first.period - 1));
+  });
+
+  it('la pantalla muestra en cada vuelta una carrera distinta, la misma que calcula cualquier otra', () => {
+    const { layer, cycle } = setUp();
+    const { layer: other } = setUp();
+    const enginesAt = (shown: typeof layer, time: number) => shown.audio!.loops!(time).filter((loop) => loop.kind === 'engine').map((loop) => `${loop.at!.x.toFixed(6)},${loop.at!.y.toFixed(6)}`);
+    const midRace = 20;
+    const laps = [0, 1, 2, 3].map((cycleIndex) => enginesAt(layer, cycleIndex * cycle + midRace).join());
+    const sameOnAnotherScreen = enginesAt(other, 3 * cycle + midRace).join();
+    layer.dispose();
+    other.dispose();
+
+    expect(new Set(laps).size).toBe(4);
+    expect(sameOnAnotherScreen).toBe(laps[3]);
+  });
+
+  it('el motor sube de vueltas con la velocidad y cae en cada cambio de marcha', () => {
+    const top = 2;
+    const revs = Array.from({ length: 200 }, (_, k) => revsAt((k / 200) * top, top));
+    const shifts = revs.filter((rate, k) => k > 0 && rate < revs[k - 1]! - 0.2).length;
+
+    expect(revsAt(0, top)).toBeCloseTo(0.2, 9);
+    expect(shifts).toBe(7);
+    revs.forEach((rate) => expect(rate >= 0.2 && rate <= 1).toBe(true));
+    expect(revsAt(3 * top, top)).toBe(1);
+  });
+
+  it('suenan los cinco motores y la tribuna: en la grilla aceleran en vacío, en carrera a fondo, y las gomas chillan en un trompo', () => {
+    const content = sceneContent('grandprix', row, 42);
+    const layer = sceneLayer(content)!;
+    const race = buildRace(content.path, content.scale, content.seed, { extend: CYCLE_MARGIN })!;
+    const loopsAt = (time: number) => layer.audio!.loops!(time);
+    const onTheGrid = loopsAt(race.lightsOut - 0.5).filter((loop) => loop.kind === 'engine');
+    const racing = Array.from({ length: 60 }, (_, k) => loopsAt(race.lightsOut + 4 + k * 0.2).filter((loop) => loop.kind === 'engine')).flat();
+    const spin = race.incidents.find((incident) => incident.kind === 'spin')!;
+    const spinning = loopsAt(spin.start + 0.2).find((loop) => loop.id === `car${spin.car}`)!;
+    const crowdBefore = loopsAt(1).find((loop) => loop.kind === 'crowd');
+    const crowdAtFinish = loopsAt(race.finish[race.podium[0]!]! + 0.3).find((loop) => loop.kind === 'crowd');
+    layer.dispose();
+
+    expect(onTheGrid).toHaveLength(CARS);
+    onTheGrid.forEach((engine) => expect(engine.squeal).toBe(0));
+    expect(new Set(onTheGrid.map((engine) => engine.pitch)).size).toBe(CARS);
+    expect(Math.max(...racing.map((engine) => engine.rate!))).toBeGreaterThan(0.9);
+    expect(racing.some((engine) => engine.load === 1)).toBe(true);
+    expect(racing.some((engine) => engine.load! < 0.5)).toBe(true);
+    racing.forEach((engine) => expect(engine.rate! >= 0 && engine.rate! <= 1 && engine.level > 0).toBe(true));
+    expect(spinning.squeal).toBe(1);
+    expect(spinning.at).toEqual(carAt(race, spin.car, spin.start + 0.2).position);
+    expect(crowdBefore!.level).toBeLessThan(0.3);
+    expect(crowdAtFinish!.level).toBeGreaterThan(0.9);
   });
 });

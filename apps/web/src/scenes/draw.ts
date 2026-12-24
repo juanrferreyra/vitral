@@ -139,6 +139,9 @@ export class ColoredShapes {
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
     const paint = material('#ffffff');
     paint.vertexColors = true;
+    // Sin esto Three dibuja primero las caras de atrás y después las de adelante, y dentro de la malla las figuras no
+    // se taparían en el orden en que se agregaron sino según para qué lado gira cada triángulo.
+    paint.forceSinglePass = true;
     return new THREE.Mesh(geometry, paint);
   }
 }

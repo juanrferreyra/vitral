@@ -134,3 +134,75 @@ describe('SoundDirector', () => {
     expect(director.tick(1)).toEqual([]);
   });
 });
+
+describe('sonidos continuos', () => {
+  const engineAt = (place: (time: number) => Vec2 | null): SceneAudio => ({
+    loops: (time) => [{ id: 'engine', kind: 'engine', at: place(time), level: 1, rate: 0.7, load: 1, squeal: 0.4, pitch: 1.1 }],
+  });
+  const crossing = (time: number): Vec2 => ({ x: -0.2 + 0.2 * time, y: 0.25 });
+  const playing = (director: SoundDirector, from: number, to: number, fps = 50) => {
+    const heard = [];
+    for (let frame = Math.round(from * fps); frame <= Math.round(to * fps); frame++) {
+      director.tick(frame / fps);
+      heard.push({ time: frame / fps, loops: director.loops(frame / fps) });
+    }
+    return heard;
+  };
+
+  it('se oye solo mientras está en la pantalla o llegando a ella, cada vez más fuerte hasta entrar del todo', () => {
+    const heard = playing(directorFor(engineAt(crossing)), 0, 4.5);
+    const levelAt = (time: number) => heard.find((frame) => Math.abs(frame.time - time) < 1e-9)!.loops[0]?.level ?? 0;
+    const farBefore = 0.3;
+    const justOutside = 0.9;
+    const onTheEdge = 1;
+    const wellInside = 2.3;
+    const farAfter = 4.2;
+
+    expect(levelAt(farBefore)).toBe(0);
+    expect(levelAt(justOutside)).toBeGreaterThan(0);
+    expect(levelAt(onTheEdge)).toBeGreaterThan(levelAt(justOutside));
+    expect(levelAt(wellInside)).toBe(1);
+    expect(levelAt(farAfter)).toBe(0);
+    expect(heard.find((frame) => frame.loops.length)!.loops[0]).toMatchObject({ id: 'engine', kind: 'engine', rate: 0.7, load: 1, squeal: 0.4 });
+  });
+
+  it('suena más agudo mientras se acerca al centro de la pantalla y más grave al alejarse, y pasa de un lado al otro', () => {
+    const heard = playing(directorFor(engineAt(crossing)), 0, 4.5).filter((frame) => frame.loops.length);
+    const approaching = heard.find((frame) => Math.abs(frame.time - 1.5) < 1e-9)!.loops[0]!;
+    const leaving = heard.find((frame) => Math.abs(frame.time - 3) < 1e-9)!.loops[0]!;
+
+    expect(approaching.pitch).toBeGreaterThan(1.1 * 1.01);
+    expect(leaving.pitch).toBeLessThan(1.1 * 0.99);
+    expect(approaching.pan).toBeLessThan(0);
+    expect(leaving.pan).toBeGreaterThan(0);
+    heard.forEach((frame) => expect(Math.abs(frame.loops[0]!.pitch / 1.1 - 1)).toBeLessThanOrEqual(0.09 + 1e-9));
+  });
+
+  it('se calla con la reproducción en pausa, después de un salto y sin pantalla', () => {
+    const director = directorFor(engineAt(() => insideLeft));
+    const whilePlaying = playing(director, 0, 1).at(-1)!.loops;
+    director.tick(1);
+    const paused = director.loops(1);
+    director.tick(30);
+    const afterJump = director.loops(30);
+    director.tick(30.02);
+    const playingAgain = director.loops(30.02);
+    const withoutScreen = directorFor(engineAt(() => insideLeft), null);
+    withoutScreen.tick(0);
+    withoutScreen.tick(0.02);
+
+    expect(whilePlaying).toHaveLength(1);
+    expect(paused).toEqual([]);
+    expect(afterJump).toEqual([]);
+    expect(playingAgain).toHaveLength(1);
+    expect(playingAgain[0]!.pitch).toBeCloseTo(1.1, 9);
+    expect(withoutScreen.loops(0.02)).toEqual([]);
+  });
+
+  it('no devuelve lo que no está sonando', () => {
+    const heard = playing(directorFor(engineAt((time) => (time < 0.5 ? null : insideLeft))), 0, 1);
+
+    expect(heard.find((frame) => Math.abs(frame.time - 0.3) < 1e-9)!.loops).toEqual([]);
+    expect(heard.at(-1)!.loops).toHaveLength(1);
+  });
+});

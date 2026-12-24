@@ -3,7 +3,7 @@
   import { project, rotateScreen, toMat3, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
   import { CANVAS_LIMIT, contentKey, MAX_HOLD, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
   import { SoundDirector } from '../audio/cues';
-  import { playCues, unlockAudio } from '../audio/synth';
+  import { playCues, playLoops, unlockAudio } from '../audio/synth';
   import { videoSrc } from '../content/catalog';
   import { colorFor } from '../lib/device';
   import { rememberMotion, rememberedMotion } from '../motion/memory';
@@ -247,7 +247,10 @@
       video?.sync(position(), playback?.playing ?? false);
       // Si el sonido falla, se apaga: nunca puede frenar el dibujo.
       try {
-        if (sound) playCues(sound.tick(position()));
+        if (sound) {
+          playCues(sound.tick(position()));
+          playLoops(sound.loops(position()));
+        } else playLoops([]);
       } catch (error) {
         sound = null;
         console.warn('Sonido apagado:', error);
@@ -261,6 +264,11 @@
       cancelAnimationFrame(homographyFrame);
       video?.dispose();
       renderer?.dispose();
+      try {
+        playLoops([]);
+      } catch {
+        // Sin audio no hay nada que apagar.
+      }
     };
   });
 
