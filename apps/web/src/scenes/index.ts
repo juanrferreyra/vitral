@@ -1,5 +1,6 @@
 import type { Content } from '@vitral/shared/protocol';
 import type { Layer } from '../render/warpedRenderer';
+import { bandLayer } from './band';
 import { blackHoleLayer } from './blackhole';
 import { fireworksLayer } from './fireworks';
 import { lightningLayer } from './lightning';
@@ -20,6 +21,7 @@ const FACTORIES: Record<string, (content: SceneContent) => Layer | null> = {
   lightning: lightningLayer,
   names: namesLayer,
   snake: snakeLayer,
+  band: bandLayer,
 };
 
 export function sceneLayer(content: SceneContent): Layer | null {

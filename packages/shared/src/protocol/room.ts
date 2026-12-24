@@ -33,6 +33,7 @@ export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['lightning', 10],
   ['snake', 66],
   ['river', 10],
+  ['band', 10],
   ['blackhole', 320],
 ]);
 /** Topes dentro de la ventana: lo que pasa de acá se rechaza, nunca desaloja un toque anterior. */

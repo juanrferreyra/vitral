@@ -39,14 +39,25 @@ export function chime(): void {
     .catch(() => undefined);
 }
 
+/** Demora de salida que informa el navegador (s); en los que no la informan, cero. */
+let measured = { delay: 0, at: -Infinity };
+/** Se mira una vez por segundo: la estimación del navegador se mueve, y leerla en cada nota la volvería un temblor. */
+function outputDelay(ctx: AudioContext): number {
+  if (ctx.currentTime - measured.at >= 1 || ctx.currentTime < measured.at) {
+    measured = { delay: Math.min(0.25, Math.max(0, (ctx.outputLatency || 0) + (ctx.baseLatency || 0))), at: ctx.currentTime };
+  }
+  return measured.delay;
+}
+
 export function playCues(cues: Cue[]): void {
   if (!context || !output || context.state !== 'running') return;
   for (const cue of cues) {
-    const when = context.currentTime + Math.max(0, cue.delay);
+    // Lo pedido con anticipación sale antes por lo que tarda este teléfono en llevarlo al parlante: así cae a tiempo.
+    const when = context.currentTime + Math.max(0, cue.delay - Math.min(cue.delay, outputDelay(context)));
     const panner = context.createStereoPanner();
     panner.pan.value = cue.pan;
     panner.connect(output);
-    RECIPES[cue.kind](new Voice(context, panner, noise!), when, cue.pitch ?? 1);
+    RECIPES[cue.kind](new Voice(context, panner, noise!), when, cue.pitch ?? 1, cue);
     // Ningún sonido pasa de LONGEST segundos: después se suelta el paneo para que no queden nodos colgados.
     setTimeout(() => panner.disconnect(), (when - context.currentTime + LONGEST) * 1000);
   }
@@ -368,7 +379,53 @@ class Voice {
 
 const NOTE = (semitones: number) => 440 * 2 ** (semitones / 12);
 
-const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number) => void> = {
+/** Formantes de cada vocal (Hz), en el orden a, e, i, o, u: lo que hace que una nota suene a boca y no a bocina. */
+const FORMANTS = [
+  [800, 1150, 2900],
+  [400, 2000, 2600],
+  [300, 2300, 3000],
+  [450, 800, 2830],
+  [325, 700, 2700],
+];
+
+const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number, cue: Cue) => void> = {
+  /**
+   * Una nota cantada: las cuerdas vocales son una onda áspera con vibrato que entra un momento después del ataque, y la
+   * boca, tres resonancias según la vocal. En las notas agudas la primera resonancia sube con la nota, como hacen las sopranos.
+   */
+  sing(v, when, pitch, cue) {
+    const note = RIVER_NOTE * pitch;
+    const length = cue.length ?? 0.3;
+    const formants = FORMANTS[cue.tone ?? 0] ?? FORMANTS[0]!;
+    const out = v.shaped(when, [[0, 0], [0.025, 0.5], [Math.max(0.03, length - 0.05), 0.42], [length + 0.04, 0]]);
+    const cords = [v.tone('sawtooth', when, length + 0.05, [[0, note * 0.985], [0.05, note]], v.ctx.createGain()), v.tone('triangle', when, length + 0.05, [[0, note * 1.004]], v.ctx.createGain())];
+    const wobble = v.tone('sine', when, length + 0.05, [[0, 5.6]], v.ctx.createGain());
+    const depth = v.shaped(when, [[0, 0], [0.16, 0], [0.32, note * 0.012]]);
+    depth.disconnect();
+    wobble.connect(depth);
+    for (const cord of cords) depth.connect(cord.frequency);
+    formants.forEach((formant, k) => {
+      const mouth = v.ctx.createBiquadFilter();
+      const level = v.ctx.createGain();
+      mouth.type = 'bandpass';
+      mouth.frequency.value = k === 0 ? Math.max(formant, note * 1.05) : formant;
+      mouth.Q.value = k === 0 ? 5 : 9;
+      level.gain.value = [1, 0.55, 0.22][k]!;
+      for (const cord of cords) cord.connect(mouth);
+      mouth.connect(level).connect(out);
+    });
+  },
+  /** Contrabajo pulsado: un golpe de cuerda que se apaga rápido. */
+  pluck(v, when, pitch) {
+    const note = RIVER_NOTE * pitch;
+    v.tone('triangle', when, 0.5, [[0, note * 1.02], [0.04, note]], v.envelope(when, 0.6, 0.006, 0.5));
+    v.tone('sine', when, 0.6, [[0, note / 2]], v.envelope(when, 0.4, 0.01, 0.6));
+    v.hiss(when, 0.03, 'bandpass', [[0, 1400]], 1.5, v.envelope(when, 0.12, 0.002, 0.03));
+  },
+  /** Palmas: dos golpes de aire casi juntos. */
+  clap(v, when) {
+    for (const [late, level] of [[0, 0.3], [0.012, 0.4]] as const) v.hiss(when + late, 0.12, 'bandpass', [[0, 1500]], 1.3, v.envelope(when + late, level, 0.002, 0.11));
+  },
   /** Cometa: aire que se acerca, un grave que pasa por debajo y un acorde de cristal que queda flotando, afinado a su nota. */
   comet(v, when, pitch) {
     const note = RIVER_NOTE * pitch;

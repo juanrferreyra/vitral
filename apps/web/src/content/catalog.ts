@@ -33,6 +33,7 @@ export const SCENES: ScenePreset[] = [
   { id: 'lightning', title: 'Rayo' },
   { id: 'names', title: 'Ola de nombres' },
   { id: 'snake', title: 'Serpiente' },
+  { id: 'band', title: 'La Banda' },
 ];
 
 export function videoSrc(id: string): string {

@@ -1,6 +1,6 @@
 import { invert, project, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 
-export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble' | 'bell' | 'shoal' | 'swirl' | 'glint' | 'burst' | 'current';
+export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble' | 'bell' | 'shoal' | 'swirl' | 'glint' | 'burst' | 'current' | 'sing' | 'pluck' | 'clap';
 
 /** Algo que suena en un instante y un lugar del lienzo (segundos de reproducción). */
 export interface SoundEvent {
@@ -9,6 +9,9 @@ export interface SoundEvent {
   at: Vec2;
   /** Afinación propia (1 = la de la receta): una explosión grande suena más grave que una chica. */
   pitch?: number;
+  /** Para las notas de una partitura: cuánto dura (s) y con qué timbre suena (en una voz, la vocal). */
+  length?: number;
+  tone?: number;
 }
 
 /** Algo que se mueve por el lienzo y suena cuando entra a una pantalla. `at` es null mientras no está en juego. */
@@ -71,6 +74,8 @@ export interface Cue {
   delay: number;
   pan: number;
   pitch?: number;
+  length?: number;
+  tone?: number;
 }
 
 /** Eventos de un guion que se repite cada `period` segundos, en (from, to]. */
@@ -129,7 +134,9 @@ export class SoundDirector {
     if (continuous) {
       for (const event of this.audio.events?.(from, time) ?? []) {
         const pan = this.panAt(event.at);
-        if (pan !== null) cues.push({ kind: event.kind, delay: event.time - time, pan, ...(event.pitch === undefined ? {} : { pitch: event.pitch }) });
+        if (pan === null) continue;
+        const { pitch, length, tone } = event;
+        cues.push({ kind: event.kind, delay: event.time - time, pan, ...(pitch === undefined ? {} : { pitch }), ...(length === undefined ? {} : { length }), ...(tone === undefined ? {} : { tone }) });
       }
     } else {
       this.inside.clear();
