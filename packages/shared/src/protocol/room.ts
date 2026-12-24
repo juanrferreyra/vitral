@@ -22,8 +22,8 @@ export const TAP_INTERVAL_MS = 1000;
  * Antes de eso nunca se borra: en el Gran Premio cambiaría una carrera que ya se está viendo (la vuelta más larga
  * dura menos de 300 s); en el Saltarín, una estrella que sigue a la vista (el toque la alcanza hasta 25 s antes y la
  * vuelta dura menos de 60 s aun con 40 pantallas chicas y lejanas); en los fuegos, lo que dura un cohete con sus
- * chispas; en el rayo, lo que se ve un rayo más el tramo en que se decide si sale, y en la serpiente, lo que una fruta
- * tocada cambia del recorrido que se ve; en el río, lo que dura una ola de color, y en el agujero negro, lo que vuela un
+ * chispas; en el rayo, lo que se ve un rayo más el tramo en que se decide si sale, y en la serpiente, el turno
+ * entero en que se puso una fruta más lo que el cuerpo tarda en pasar; en el río, lo que dura una ola de color, y en el agujero negro, lo que vuela un
  * planeta más lo que dura la masa tocada que más lo pudo atraer, desde que nace. En las demás escenas no se guardan.
  */
 export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
@@ -31,7 +31,7 @@ export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['hopper', 120],
   ['fireworks', 10],
   ['lightning', 10],
-  ['snake', 30],
+  ['snake', 66],
   ['river', 10],
   ['blackhole', 320],
 ]);

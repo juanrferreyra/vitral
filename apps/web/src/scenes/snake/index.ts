@@ -5,7 +5,7 @@ import type { SoundEvent } from '../../audio/cues';
 import { colorFor } from '../../lib/device';
 import type { Layer } from '../../render/warpedRenderer';
 import { sceneBuilder } from '../draw';
-import { buildRoute, CYCLE, lengthAt, SEG } from './route';
+import { buildRoute, CYCLE, lengthAt, PENDING, SEG } from './route';
 
 type SceneContent = Extract<Content, { kind: 'scene' }>;
 
@@ -16,10 +16,12 @@ const BEAD = 0.016;
 const HEAD = 0.05;
 const TAIL = 0.014;
 const FRUIT = 0.04;
-/** Lo más largo que puede ser el cuerpo, en escamas, más cuatro frutas con su hoja, dos ojos con su pupila y la lengua. */
+/** Lo más largo que puede ser el cuerpo, en escamas, más las frutas con su hoja, dos ojos con su pupila y la lengua. */
 const MOST_BEADS = Math.ceil(lengthAt((CYCLE - 1) * SEG) / BEAD) + 2;
-const CAPACITY = MOST_BEADS + 4 * 2 + 2 * 2 + 3;
+const CAPACITY = MOST_BEADS + (PENDING + 4) * 2 + 2 * 2 + 3;
 const POP = 0.3;
+/** Por debajo de esto ya no se la dibuja: hundida del todo, los puntos quedarían de un píxel. */
+const GONE = 0.05;
 
 const vertex = /* glsl */ `
   uniform vec2 uPixels;
@@ -57,7 +59,8 @@ const lerpColor = (a: THREE.Color, b: THREE.Color, k: number, into: THREE.Color)
 
 /**
  * Serpiente: recorre las pantallas comiendo frutas y crece con cada una; donde no hay pantalla se la deja de ver, como
- * si se sumergiera. Tocar tu pantalla le pone una fruta ahí. Todo sale de la semilla, el reloj y los toques.
+ * si se sumergiera. Tocar tu pantalla le pone una fruta ahí, y va derecho a buscarla. Todo sale de la semilla, el reloj
+ * y los toques.
  */
 export function snakeLayer(content: SceneContent): Layer | null {
   if (!content.screens?.length) return null;
@@ -142,38 +145,42 @@ export function snakeLayer(content: SceneContent): Layer | null {
       hint(device, time) {
         if (!owners.includes(device)) return null;
         // El toque hace efecto un poco después: lo que importa es si en ese momento pondría una fruta.
-        if (!route.canPlace(device, Math.max(0, time) + TAP_LEAD_MS / 1000, taps)) return { text: 'Ya hay una fruta en camino…', color: colorFor(device), enabled: false };
+        if (!route.canPlace(device, Math.max(0, time) + TAP_LEAD_MS / 1000, taps)) return { text: 'Ahora no puede con otra fruta…', color: colorFor(device), enabled: false };
         return { text: 'Tocá tu pantalla para ponerle una fruta', color: colorFor(device), enabled: true };
       },
     },
     audio: {
       events(from, to) {
-        return route.eatenBetween(from, to, taps).map((fruit): SoundEvent => ({ kind: 'chomp', time: fruit.index * SEG, at: fruit.at }));
+        return route.eatenBetween(from, to, taps).map((fruit): SoundEvent => ({ kind: 'chomp', time: fruit.eatenAt, at: fruit.at }));
       },
     },
     update({ time, pixelWidth, pixelHeight }) {
       uniforms.uPixels.value.set(pixelWidth, pixelHeight);
       const t = Math.max(0, time);
       used = 0;
+      // Al hundirse y al volver a salir se achica todo junto, frutas incluidas: las del turno que cierra ya no cuentan.
+      const presence = route.presenceAt(t, taps);
+      const shown = presence < GONE ? 0 : presence * presence * (3 - 2 * presence);
 
       for (const fruit of route.fruitsAt(t, taps)) {
         const age = (t - fruit.since) / POP;
         const pop = age >= 1 ? 1 : Math.max(0, Math.sin(age * Math.PI * 0.75) / Math.sin(Math.PI * 0.75));
-        const radius = FRUIT * scale * pop;
+        const radius = FRUIT * scale * pop * shown;
         dot(fruit.at, radius, fruit.device === null ? palette.apple : ownColor(fruit.device));
         dot({ x: fruit.at.x + radius * 0.45, y: fruit.at.y - radius * 0.95 }, radius * 0.4, palette.leaf);
       }
 
-      const length = lengthAt(t) * scale;
+      const length = route.lengthAt(t, taps) * scale * shown;
       const beads = beadsOf(route.bodyAt(t, taps, STEP), length);
-      const reach = Math.max(length, 1e-9);
+      // La cola se afina hasta la última escama que haya: recién salida todavía no tiene el cuerpo entero.
+      const reach = Math.max(beads[0]?.s ?? 0, 1e-9);
       beads.forEach((bead, i) => {
         const along = bead.s / reach;
-        const radius = (TAIL + (HEAD * 0.85 - TAIL) * Math.sqrt(1 - along)) * scale;
+        const radius = (TAIL + (HEAD * 0.85 - TAIL) * Math.sqrt(1 - along)) * scale * shown;
         // Las rayas siguen al cuerpo: dependen de cuándo pasó la cabeza por ahí, no de dónde está la escama ahora.
         const stripe = 0.5 + 0.5 * Math.sin(bead.time * 9);
         const isHead = i === beads.length - 1;
-        dot(bead.at, isHead ? HEAD * scale : radius, isHead ? palette.head : lerpColor(palette.belly, palette.stripe, stripe, scratch));
+        dot(bead.at, isHead ? HEAD * scale * shown : radius, isHead ? palette.head : lerpColor(palette.belly, palette.stripe, stripe, scratch));
       });
 
       // Ojos y lengua, mirando hacia donde va.
@@ -183,7 +190,7 @@ export function snakeLayer(content: SceneContent): Layer | null {
         const [dx, dy] = [head.at.x - neck.at.x, head.at.y - neck.at.y];
         const norm = Math.hypot(dx, dy) || 1;
         const [fx, fy] = [dx / norm, dy / norm];
-        const r = HEAD * scale;
+        const r = HEAD * scale * shown;
         const flick = (t % 1.6) / 1.6;
         if (flick < 0.18) {
           const out = Math.sin((flick / 0.18) * Math.PI);
