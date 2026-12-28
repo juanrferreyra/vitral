@@ -28,7 +28,11 @@ const LOOKS = [
   { curtain: '#4a2540', suit: '#b3243f', skin: '#e3a57f', hair: '#2a1810' },
   { curtain: '#3d3320', suit: '#3f5a3a', skin: '#d9a078', hair: '#6b6b70' },
   { curtain: '#22323a', suit: '#d98b1f', skin: '#a8714b', hair: '#111114' },
+  { curtain: '#3a2230', suit: '#7a4fd0', skin: '#edc19c', hair: '#3b2a20' },
+  { curtain: '#1e3a3a', suit: '#1fa37a', skin: '#b98060', hair: '#d9d2c5' },
 ];
+/** Con qué suena cada parte: las cuatro voces cantan, y cada acompañante tiene su golpe. */
+const SOUNDS = ['sing', 'sing', 'sing', 'sing', 'pluck', 'clap', 'drum', 'shake'] as const;
 const CLIP_VERTEX = /* glsl */ `
   uniform mat4 uToStage;
   varying vec2 vInStage;
@@ -264,7 +268,7 @@ export function bandLayer(content: SceneContent): Layer {
         return stages.flatMap((stage, index) =>
           notesFor(index, since, upTo).map(
             (note): SoundEvent => ({
-              kind: note.part < 4 ? 'sing' : note.part === 4 ? 'pluck' : 'clap',
+              kind: SOUNDS[note.part] ?? 'sing',
               time: note.start + trim,
               at: stage.center,
               pitch: frequencyOf(note.midi) / BASE,
@@ -293,7 +297,8 @@ export function bandLayer(content: SceneContent): Layer {
         const index = owners.indexOf(device);
         if (index < 0) return null;
         const names = stages[index]!.parts.map((part) => NAMES[PARTS[part]!]).join(' y ');
-        return { text: `Sos ${names}. Tocá en un silencio para un «¡Fígaro!»; arrastrá de costado para ajustar el tiempo`, color: colorFor(device), enabled: true };
+        const sings = stages[index]!.parts.some((part) => part < 4);
+        return { text: `Sos ${names}. ${sings ? 'Tocá en un silencio para colarte; arrastrá' : 'Arrastrá'} de costado para ajustar el tiempo`, color: colorFor(device), enabled: true };
       },
     },
     dispose() {
@@ -305,4 +310,4 @@ export function bandLayer(content: SceneContent): Layer {
 
 }
 
-const NAMES: Record<(typeof PARTS)[number], string> = { bass: 'el bajo', baritone: 'el barítono', tenor: 'el tenor', soprano: 'la soprano', pluck: 'el contrabajo', clap: 'las palmas' };
+const NAMES: Record<(typeof PARTS)[number], string> = { bass: 'el bajo', baritone: 'el barítono', tenor: 'el tenor', soprano: 'la soprano', pluck: 'el contrabajo', clap: 'las palmas', drum: 'el bombo', shaker: 'las maracas' };

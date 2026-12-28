@@ -4,6 +4,7 @@
   import { colorFor } from '../lib/device';
   import { joinUrl } from '../lib/config';
   import { prepareScreen } from '../lib/screen.svelte';
+  import HomeScreenTip from './HomeScreenTip.svelte';
   import type { RoomClient } from '../net/roomClient.svelte';
 
   let { client }: { client: RoomClient } = $props();
@@ -60,6 +61,8 @@
       <div class="muted">Grupo <strong class="code">{client.code}</strong> · {readyCount}/{screens.length} listos</div>
     </div>
   </header>
+
+  <HomeScreenTip code={client.code} />
 
   <section class="qr">
     {#if showQr && qr}

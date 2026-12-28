@@ -3,7 +3,7 @@ import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import { sceneContent } from '../../director/framing';
 import { sceneLayer } from '../index';
 import { MAX_TRIM, SOUND_LEAD } from './index';
-import { adLib, DRAG_FROM, EIGHTH, frequencyOf, INTRO, notesOf, PARTS, partsFor, PERIOD, presence, scoredNotes, singing } from './score';
+import { adLib, DRAG_FROM, EIGHTH, FIGARO, frequencyOf, GRUTA, INTRO, notesOf, PARTS, partsFor, PERIOD, presence, scoredNotes, singing } from './score';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -19,12 +19,14 @@ const ownerOfEachScreen = [5, 2, 8, 3];
 const singers = [0, 1, 2, 3];
 const everyPart = PARTS.map((_, part) => part);
 const wholeLap = (part: number) => scoredNotes(part, 0, PERIOD);
+const caveOnly = (part: number) => scoredNotes(part, FIGARO, PERIOD);
+const caveStart = FIGARO + 0.8;
 const tenorSoloBar = INTRO + 2 * EIGHTH;
 const allTogether = INTRO + 121 * EIGHTH;
 
 describe('partitura de La Banda', () => {
   it('ninguna parte canta dos notas a la vez, todas terminan antes de que la pieza vuelva a empezar y cada voz se queda en su registro', () => {
-    const ranges = [[36, 55], [48, 60], [59, 76], [64, 79]];
+    const ranges = [[36, 59], [47, 60], [54, 76], [64, 83]];
 
     everyPart.forEach((part) => {
       const notes = wholeLap(part);
@@ -34,6 +36,8 @@ describe('partitura de La Banda', () => {
       expect(notes[0]!.start).toBeGreaterThanOrEqual(INTRO);
     });
     singers.forEach((part) => wholeLap(part).forEach((note) => expect(note.midi >= ranges[part]![0]! && note.midi <= ranges[part]![1]!).toBe(true)));
+    expect(PERIOD).toBe(FIGARO + GRUTA);
+    everyPart.forEach((part) => expect(Math.max(...scoredNotes(part, 0, FIGARO).map((note) => note.start + note.length))).toBeLessThan(FIGARO - 1));
     expect(frequencyOf(69)).toBeCloseTo(440);
     expect(frequencyOf(57)).toBeCloseTo(220);
   });
@@ -57,6 +61,7 @@ describe('partitura de La Banda', () => {
     expect(presence(wholeLap(2), tenorSoloBar)).toBe(1);
     expect([0, 1, 3].map((part) => presence(wholeLap(part), tenorSoloBar))).toEqual([0, 0, 0]);
     expect(singers.map((part) => presence(wholeLap(part), allTogether))).toEqual([1, 1, 1, 1]);
+    expect(singers.map((part) => presence(wholeLap(part), FIGARO - 1))).toEqual([0, 0, 0, 0]);
     expect(singers.map((part) => presence(wholeLap(part), PERIOD - 1))).toEqual([0, 0, 0, 0]);
     expect(presence(wholeLap(2), INTRO - 0.15)).toBeGreaterThan(0);
     expect(presence(wholeLap(2), INTRO - 0.15)).toBeLessThan(1);
@@ -83,8 +88,47 @@ describe('partitura de La Banda', () => {
     expect(cast(3)).toEqual([[0, 3], [1], [2]]);
     expect(cast(4)).toEqual([[0], [1], [2], [3]]);
     expect(cast(6)).toEqual([[0], [1], [2], [3], [4], [5]]);
-    expect(cast(8).slice(6)).toEqual([[2], [3]]);
-    [1, 2, 3, 4, 5, 6, 7, 8].forEach((screens) => expect(new Set(cast(screens).flat())).toEqual(new Set([...singers, ...everyPart.slice(4, Math.max(4, screens))])));
+    expect(cast(8).slice(6)).toEqual([[6], [7]]);
+    expect(cast(10).slice(8)).toEqual([[0], [1]]);
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((screens) => expect(new Set(cast(screens).flat())).toEqual(new Set([...singers, ...everyPart.slice(4, Math.max(4, screens))])));
+  });
+
+  it('en «La gruta» arranca el bajo solo, en cada vuelta del tema entra alguien más y todo va cada vez más rápido', () => {
+    const firstNoteOf = (part: number) => caveOnly(part)[0]!.start - caveStart;
+    const bassTheme = caveOnly(0).slice(0, 7);
+    const gaps = (part: number) => caveOnly(part).slice(1).map((note, k) => note.start - caveOnly(part)[k]!.start);
+    const tenorGaps = gaps(2);
+    const lastHit = Math.max(...everyPart.map((part) => caveOnly(part).at(-1)!.start));
+
+    expect(bassTheme.map((note) => note.midi)).toEqual([47, 49, 50, 52, 54, 50, 54]);
+    expect(firstNoteOf(0)).toBeCloseTo(0);
+    expect([0, 1, 2, 3].map(firstNoteOf)).toEqual([...[0, 1, 2, 3].map(firstNoteOf)].sort((a, b) => a - b));
+    expect(new Set([0, 1, 2, 3].map(firstNoteOf)).size).toBe(4);
+    expect([4, 6, 5, 7].map(firstNoteOf)).toEqual([...[4, 6, 5, 7].map(firstNoteOf)].sort((a, b) => a - b));
+    expect(Math.min(...tenorGaps.slice(0, 5))).toBeGreaterThan(1.4 * Math.min(...tenorGaps.slice(-30, -8)));
+    everyPart.forEach((part) => expect(caveOnly(part).at(-1)!.start).toBeCloseTo(lastHit));
+    expect(singers.map((part) => caveOnly(part).at(-1)!.midi)).toEqual([47, 54, 62, 71]);
+  });
+
+  it('en «La gruta» el grito de un toque va al pulso de ese momento, y no se cuela en la pieza siguiente', () => {
+    const sopranoWaiting = adLib({ device: 3, at: caveStart + 2 }, 3, 0.3);
+    const sopranoSinging = adLib({ device: 3, at: caveStart + 19 }, 3, 0.3);
+    const duringAnswer = adLib({ device: 3, at: caveStart + 13.5 }, 3, 0.3);
+    const step = (notes: { start: number }[]) => notes[1]!.start - notes[0]!.start;
+    const afterTheLastHit = Array.from({ length: 12 }, (_, k) => FIGARO + 33.2 + k * 0.013);
+
+    expect(sopranoWaiting.map((note) => note.midi)).toEqual([74, 74, 71]);
+    expect(sopranoWaiting.map((note) => note.vowel)).toEqual([0, 0, 3]);
+    expect(step(sopranoWaiting)).toBeCloseTo(0.21);
+    expect(duringAnswer.map((note) => note.midi)).toEqual([73, 73, 70]);
+    expect(step(duringAnswer)).toBeCloseTo(0.17);
+    expect(sopranoSinging).toEqual([]);
+    expect(sopranoWaiting[0]!.start).toBeGreaterThan(caveStart + 2 + 0.21);
+    expect(sopranoWaiting[0]!.start).toBeLessThanOrEqual(caveStart + 2 + 2 * 0.21 + 1e-9);
+    afterTheLastHit.forEach((tap) => expect(adLib({ device: 0, at: tap }, 0, 0.3)).toHaveLength(3));
+    afterTheLastHit.forEach((tap) => expect(adLib({ device: 0, at: tap }, 0, 0.3)[0]!.start).toBeGreaterThanOrEqual(tap + EIGHTH - 1e-9));
+    expect(adLib({ device: 3, at: PERIOD - 0.3 }, 3, 0.3)).toEqual([]);
+    expect(adLib({ device: 3, at: PERIOD + caveStart + 2 }, 3, 0.3).map((note) => note.start)).toEqual(sopranoWaiting.map((note) => expect.closeTo(note.start + PERIOD, 9)));
   });
 
   it('un toque en un silencio agrega un «¡Fígaro!» una corchea después de la siguiente; mientras canta, arrastrando o acompañando, no', () => {
@@ -104,9 +148,10 @@ describe('partitura de La Banda', () => {
     expect(adLib({ device: 5, at: duringTenorSolo, gesture: dragged }, 0, 0.3)).toEqual([]);
     expect(adLib({ device: 5, at: duringTenorSolo, gesture: tappedInPlace }, 0, 0.3)).toEqual(bassAdLib);
     expect(adLib({ device: 5, at: duringTenorSolo }, 4, 0.3)).toEqual([]);
-    expect(adLib({ device: 5, at: PERIOD - 2 }, 0, 0.3)).toHaveLength(3);
-    expect(adLib({ device: 5, at: PERIOD - 2 }, 4, 0.3)).toEqual([]);
-    expect(adLib({ device: 5, at: PERIOD - 2 }, 5, 0.3)).toEqual([]);
+    expect(adLib({ device: 5, at: FIGARO - 2 }, 0, 0.3)).toHaveLength(3);
+    expect(adLib({ device: 5, at: FIGARO - 2 }, 4, 0.3)).toEqual([]);
+    expect(adLib({ device: 5, at: FIGARO - 2 }, 7, 0.3)).toEqual([]);
+    expect(adLib({ device: 5, at: FIGARO - 0.3 }, 0, 0.3)).toEqual([]);
     expect(adLib({ device: 5, at: 3 * PERIOD + duringTenorSolo }, 0, 0.3).map((note) => note.midi)).toEqual([48, 48, 43]);
     expect(notesOf(0, 0, INTRO + 5.5 * EIGHTH, [{ device: 5, at: duringTenorSolo }], [5], 0.3)).toHaveLength(3);
     expect(notesOf(0, 0, INTRO + 5.5 * EIGHTH, [{ device: 5, at: duringTenorSolo }], [2], 0.3)).toHaveLength(0);
@@ -165,7 +210,7 @@ describe('La Banda en cada pantalla', () => {
 
     expect(later).toHaveLength(notesInALap);
     expect(earlier).toHaveLength(notesInALap);
-    expect(new Set(later.map((event) => `${event.time.toFixed(6)} ${event.pitch}`)).size).toBe(notesInALap);
+    expect(new Set(later.map((event) => `${event.time.toFixed(6)} ${event.pitch} ${event.at.x}`)).size).toBe(notesInALap);
     expect(Math.max(...later.map((event) => event.time)) - lastNote).toBeGreaterThan(0.05);
     expect(Math.max(...earlier.map((event) => event.time)) - lastNote).toBeLessThan(-0.05);
     expect(Math.max(...later.map((event) => event.time)) - lastNote).toBeLessThanOrEqual(MAX_TRIM + 1e-9);

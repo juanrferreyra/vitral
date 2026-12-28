@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { project, rotatedCorners, screenQuad, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+import { invert, polygonArea, project, rotatedCorners, screenQuad, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
 import { cameraFor, plainFraming, START_VIEW, zoomed, zoomFor } from '../scenes/blackhole/well';
 import type { RoomState } from '@vitral/shared/protocol';
-import { calibratedScreens, coverScreens, dragView, overviewHomography, pinch, rotateAround, sceneContent, staleScene, startFraming, zoomAround } from './framing';
+import { calibratedScreens, coverScreens, dragPlace, dragView, overviewHomography, pinch, rotateAround, sceneContent, staleScene, startFraming, startPlace, zoomAround } from './framing';
 
 const square: RotatedRect = { x: 0, y: 0, width: 2, height: 1, rotation: 0 };
 
@@ -165,6 +165,39 @@ describe('ubicarse a mano', () => {
     expectClose(seenAt(pinched, movedA), seenAt(start, fingerA));
     expectClose(seenAt(pinched, movedB), seenAt(start, fingerB));
     expect(dragView(start, phone, fingerA, fingerB, fingerA, fingerB)).toEqual(start.map((value) => expect.closeTo(value, 9)));
+  });
+
+  it('en el mapa el recuadro propio sigue a los dedos: lo que tenía bajo cada dedo sigue bajo ese dedo, y el mapa no se mueve', () => {
+    const map: Mat3 = [2, 0, -0.5, 0, 4, -1, 0, 0, 1];
+    const place: Mat3 = [0.3, 0, 0.2, 0, 0.6, 0.5, 0, 0, 1];
+    const onMap = (point: Vec2) => project(map, { x: point.x / phone.width, y: point.y / phone.height });
+    const insidePlace = (at: Mat3, canvasPoint: Vec2) => project(invert(at)!, canvasPoint);
+    const [fingerA, fingerB] = [{ x: 150, y: 420 }, { x: 190, y: 470 }];
+    const [movedA, movedB] = [{ x: 220, y: 300 }, { x: 310, y: 330 }];
+    const slid = dragPlace(place, map, phone, fingerA, fingerA, movedA, movedA);
+    const pinched = dragPlace(place, map, phone, fingerA, fingerB, movedA, movedB);
+
+    expectClose(insidePlace(slid, onMap(movedA)), insidePlace(place, onMap(fingerA)));
+    expect(polygonArea(screenQuad(slid))).toBeCloseTo(polygonArea(screenQuad(place)));
+    expectClose(insidePlace(pinched, onMap(movedA)), insidePlace(place, onMap(fingerA)));
+    expectClose(insidePlace(pinched, onMap(movedB)), insidePlace(place, onMap(fingerB)));
+    expect(polygonArea(screenQuad(pinched))).toBeGreaterThan(polygonArea(screenQuad(place)));
+    expect(dragPlace(place, [0, 0, 0, 0, 0, 0, 0, 0, 1], phone, fingerA, fingerA, movedA, movedA)).toEqual(place);
+  });
+
+  it('el lugar de arranque tiene el tamaño típico de las demás pantallas, la proporción propia y queda en el medio', () => {
+    const small = screenQuad([0.1, 0, 0, 0, 0.2, 0, 0, 0, 1]);
+    const typical = screenQuad([0.2, 0, 0.4, 0, 0.4, 0, 0, 0, 1]);
+    const tablet = screenQuad([0.6, 0, 1, 0, 0.5, 0, 0, 0, 1]);
+    const amongThree = screenQuad(startPlace([small, typical, tablet], 0.5));
+    const [first, wide, , below] = amongThree;
+    const alone = screenQuad(startPlace([], 2));
+
+    expect(polygonArea(amongThree)).toBeCloseTo(0.08);
+    expect((wide!.x - first!.x) / (below!.y - first!.y)).toBeCloseTo(0.5);
+    expectClose({ x: (first!.x + wide!.x) / 2, y: (first!.y + below!.y) / 2 }, { x: 0.8, y: 0.25 });
+    expect((alone[1]!.x - alone[0]!.x) / (alone[3]!.y - alone[0]!.y)).toBeCloseTo(2);
+    expectClose({ x: (alone[0]!.x + alone[1]!.x) / 2, y: (alone[0]!.y + alone[3]!.y) / 2 }, { x: 0.5, y: 0.5 });
   });
 
   it('quien mira la escena entera no cuenta como pantalla del juego, y la escena avisa si falta alguien o alguien cambió de lugar', () => {

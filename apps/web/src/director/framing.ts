@@ -1,5 +1,6 @@
 import {
   analyzeLayout,
+  invert,
   multiply,
   boundingRect,
   coverRect,
@@ -111,20 +112,55 @@ export function overviewHomography(quads: Vec2[][], aspect: number): Mat3 {
   return [seen.width, 0, seen.x, 0, seen.height, seen.y, 0, 0, 1];
 }
 
+/** El movimiento de dos dedos como transformación de la pantalla, en píxeles: lleva `fromA` a `toA` y `fromB` a `toB`, sin deformar. */
+function fingerMove(fromA: Vec2, fromB: Vec2, toA: Vec2, toB: Vec2): Mat3 {
+  const from = { x: fromB.x - fromA.x, y: fromB.y - fromA.y };
+  const to = { x: toB.x - toA.x, y: toB.y - toA.y };
+  const spread = from.x * from.x + from.y * from.y;
+  // El cociente de los dos vectores, como números complejos: cuánto se agrandó y giró. Con un solo dedo, nada.
+  const [re, im] = spread > 1e-9 && to.x * to.x + to.y * to.y > 1e-9 ? [(to.x * from.x + to.y * from.y) / spread, (to.y * from.x - to.x * from.y) / spread] : [1, 0];
+  return [re, -im, toA.x - (re * fromA.x - im * fromA.y), im, re, toA.y - (im * fromA.x + re * fromA.y), 0, 0, 1];
+}
+
+const pixels = (size: { width: number; height: number }): [to: Mat3, from: Mat3] => [
+  [size.width, 0, 0, 0, size.height, 0, 0, 0, 1],
+  [1 / size.width, 0, 0, 0, 1 / size.height, 0, 0, 0, 1],
+];
+
 /**
  * Mueve lo que ve una pantalla siguiendo los dedos: los puntos de la escena que estaban bajo cada dedo siguen bajo ese
  * dedo. Con un dedo (a = b) solo se corre; con dos, además se agranda y gira. Los dedos van en píxeles de la pantalla.
  */
 export function dragView(view: Mat3, size: { width: number; height: number }, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2): Mat3 {
-  const prev = { x: prevB.x - prevA.x, y: prevB.y - prevA.y };
-  const cur = { x: curB.x - curA.x, y: curB.y - curA.y };
-  const spread = cur.x * cur.x + cur.y * cur.y;
-  // Lleva los dedos de ahora a donde estaban: el cociente de los dos vectores, como números complejos.
-  const [re, im] = spread > 1e-9 && prev.x * prev.x + prev.y * prev.y > 1e-9 ? [(prev.x * cur.x + prev.y * cur.y) / spread, (prev.y * cur.x - prev.x * cur.y) / spread] : [1, 0];
-  const back: Mat3 = [re, -im, prevA.x - (re * curA.x - im * curA.y), im, re, prevA.y - (im * curA.x + re * curA.y), 0, 0, 1];
-  const toPixels: Mat3 = [size.width, 0, 0, 0, size.height, 0, 0, 0, 1];
-  const fromPixels: Mat3 = [1 / size.width, 0, 0, 0, 1 / size.height, 0, 0, 0, 1];
-  return multiply(view, multiply(fromPixels, multiply(back, toPixels)));
+  const [toPixels, fromPixels] = pixels(size);
+  return multiply(view, multiply(fromPixels, multiply(fingerMove(curA, curB, prevA, prevB), toPixels)));
+}
+
+/**
+ * Mueve el lugar de una pantalla (`place`) dibujado en un mapa: el recuadro sigue a los dedos, al revés que en
+ * `dragView`, donde lo que se mueve es la escena. `view` es lo que muestra el mapa; los dedos van en píxeles.
+ */
+export function dragPlace(place: Mat3, view: Mat3, size: { width: number; height: number }, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2): Mat3 {
+  const back = invert(view);
+  if (!back) return place;
+  const [toPixels, fromPixels] = pixels(size);
+  const moved = multiply(multiply(view, fromPixels), multiply(fingerMove(prevA, prevB, curA, curB), multiply(toPixels, back)));
+  return multiply(moved, place);
+}
+
+/** Lado de una pantalla, en el lienzo, cuando no hay ninguna otra con la que comparar. */
+const LONE_SIZE = 0.3;
+
+/**
+ * Lugar con el que arranca quien se ubica a mano: del tamaño típico de las demás pantallas (la mediana de sus
+ * superficies), con la proporción de la suya (`aspect`, ancho sobre alto), en el medio de todas.
+ */
+export function startPlace(quads: Vec2[][], aspect: number): Mat3 {
+  const areas = quads.map(polygonArea).sort((a, b) => a - b);
+  const area = areas.length ? areas[Math.floor(areas.length / 2)]! : LONE_SIZE * LONE_SIZE;
+  const around = quads.length ? boundingRect(quads.flat()) : { x: 0, y: 0, width: 1, height: 1 };
+  const [width, height] = [Math.sqrt(area * aspect), Math.sqrt(area / aspect)];
+  return [width, 0, around.x + around.width / 2 - width / 2, 0, height, around.y + around.height / 2 - height / 2, 0, 0, 1];
 }
 
 /**

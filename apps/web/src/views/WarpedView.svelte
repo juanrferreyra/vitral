@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { polygonArea, project, rotateScreen, screenQuad, toMat3, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+  import { invert, project, rotateScreen, screenQuad, toMat3, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
   import { CANVAS_LIMIT, contentKey, MAX_HOLD, placeable, playbackPosition, TAP_INTERVAL_MS, type Content } from '@vitral/shared/protocol';
   import { SoundDirector } from '../audio/cues';
   import { playCues, playLoops, unlockAudio } from '../audio/synth';
@@ -12,7 +12,8 @@
   import { imageLayer, videoLayer } from '../render/layers';
   import { testImage } from '../render/testImage';
   import { WarpedRenderer, type Layer, type Press, type TapHint } from '../render/warpedRenderer';
-  import { calibratedQuads, dragView, overviewHomography } from '../director/framing';
+  import { calibratedScreens, dragPlace, dragView, overviewHomography, startPlace } from '../director/framing';
+  import { colorFor } from '../lib/device';
   import { sceneLayer } from '../scenes';
   import type { RoomClient } from '../net/roomClient.svelte';
 
@@ -68,13 +69,37 @@
    */
   let placing = $state(false);
   let draft = $state<Mat3 | null>(null);
+  /**
+   * Dos maneras de elegir el lugar. En el mapa se ve la escena entera con el recuadro de cada pantalla, y los dedos
+   * mueven el propio: sirve para comparar tamaños y no pisar a nadie. En la vista propia se ve solo lo que mostraría
+   * esta pantalla, y los dedos mueven la escena: sirve para el ajuste fino.
+   */
+  let mapMode = $state(false);
+  let mapView = $state<Mat3 | null>(null);
+  const others = $derived(calibratedScreens(room).filter((screen) => screen.owner !== me.number));
+  const aspect = $derived(width / height);
+  const outlines = $derived.by(() => {
+    const view = mapMode ? mapView : draft;
+    const back = placing && view ? invert(view) : null;
+    if (!back) return null;
+    const drawn = (quad: Vec2[]) => {
+      const corners = quad.map((corner) => project(back, corner)).map((p) => ({ x: p.x * width, y: p.y * height }));
+      return {
+        points: corners.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '),
+        x: corners.reduce((sum, p) => sum + p.x, 0) / 4,
+        y: corners.reduce((sum, p) => sum + p.y, 0) / 4,
+      };
+    };
+    return {
+      others: others.map((screen) => ({ ...drawn(screen.quad), color: colorFor(screen.owner), label: String(screen.owner + 1) })),
+      mine: mapMode && draft ? drawn(screenQuad(draft)) : null,
+    };
+  });
   const fingers = new Map<number, Vec2>();
   const overview = $derived(me.calibration?.status === 'overview');
   // Que la hayan movido no frena nada: el juego sigue y se ofrece acomodarla.
   const hintShown = $derived(!!homography && !placing && !overview && !failed && !blocked && !sensorsSilent);
   const calibrationKey = $derived(JSON.stringify(me.calibration ?? null));
-  /** Si el borrador ocupa casi tanto como la escena entera, no es un lugar: sigue siendo mirar todo. */
-  const WHOLE_SCENE = 0.6;
   /** Cuánto se espera a que la sala confirme el lugar antes de soltar el borrador (ms). */
   const CONFIRM_WAIT_MS = 3000;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
@@ -147,6 +172,8 @@
 
   function pressEnd(event: PointerEvent) {
     fingers.delete(event.pointerId);
+    // Al soltar, el mapa se reacomoda para que el recuadro propio siga entrando entero.
+    if (placing && mapMode && !fingers.size) fitMap();
     if (pressing?.pointer !== event.pointerId) return;
     const { from, to, since } = pressing.press;
     pressing = null;
@@ -161,6 +188,7 @@
 
   function pressCancel(pointer: number) {
     fingers.delete(pointer);
+    if (placing && mapMode && !fingers.size) fitMap();
     if (pressing?.pointer !== pointer) return;
     pressing = null;
     layer?.interaction?.press?.(null);
@@ -173,10 +201,11 @@
     homographyFrame = 0;
     if (!renderer || !homography) return;
     appliedAngle = tracker.current.angle;
-    const screen = draft ?? (appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography);
+    const screen = (placing && mapMode && mapView) || draft || (appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography);
     screenToCanvas = screen;
     renderer.setHomography(screen);
-    sound?.setScreen(screen);
+    // Con el mapa abierto se sigue oyendo solo lo del lugar propio, no la escena entera.
+    sound?.setScreen(placing && mapMode ? (draft ?? screen) : screen);
   }
 
   function report(force = false) {
@@ -209,16 +238,35 @@
     report(flipped);
   }
 
+  const otherQuads = () => others.map((screen) => screen.quad);
+
+  function fitMap() {
+    mapView = overviewHomography(draft ? [...otherQuads(), screenQuad(draft)] : otherQuads(), aspect);
+    applyHomography();
+  }
+
   function startPlacing() {
     if (!screenToCanvas) return;
     if (pressing) pressCancel(pressing.pointer);
     fingers.clear();
-    draft = screenToCanvas;
+    // Quien todavía mira la escena entera no tiene un lugar del que partir: arranca en el mapa, con un recuadro del tamaño de los demás.
+    draft = overview ? startPlace(otherQuads(), aspect) : screenToCanvas;
+    mapMode = overview;
     placing = true;
+    fitMap();
   }
 
-  function seeEverything() {
-    draft = overviewHomography(calibratedQuads(room), width / height);
+  function switchMode() {
+    mapMode = !mapMode;
+    fingers.clear();
+    fitMap();
+  }
+
+  function justWatch() {
+    if (!client.connected) return;
+    placing = false;
+    draft = null;
+    client.send({ type: 'place', status: 'overview', homography: [...overviewHomography(otherQuads(), aspect)] });
     applyHomography();
   }
 
@@ -231,10 +279,10 @@
   function confirmPlacing() {
     // Sin conexión el lugar no llegaría a la sala: se sigue acomodando hasta que vuelva.
     if (!draft || !client.connected) return;
-    const everything = polygonArea(screenQuad(overviewHomography(calibratedQuads(room), width / height)));
-    const status = polygonArea(screenQuad(draft)) >= WHOLE_SCENE * everything ? 'overview' : 'manual';
     placing = false;
-    client.send({ type: 'place', status, homography: [...draft] });
+    // Quien prefiere seguir mirando la escena entera tiene su botón: lo que se confirma acá siempre es un lugar.
+    client.send({ type: 'place', status: 'manual', homography: [...draft] });
+    applyHomography();
     // Si la sala no lo confirma (lo rechazó, o era igual al que ya tenía), se vuelve a lo que ella dice.
     clearTimeout(confirmTimer);
     confirmTimer = setTimeout(() => {
@@ -251,25 +299,30 @@
     applyHomography();
   }
 
+  const moveDraft = (prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2) =>
+    mapMode && mapView ? dragPlace(draft!, mapView, { width, height }, prevA, prevB, curA, curB) : dragView(draft!, { width, height }, prevA, prevB, curA, curB);
+
   /** Los dedos de ahora contra los de recién: uno corre la vista, dos además la agrandan y giran. */
   function placeMove(event: PointerEvent) {
     const before = fingers.get(event.pointerId);
     if (!before || !draft) return;
     // Un mouse que soltó el botón fuera de la ventana no avisa: sin botón apretado, ya no arrastra.
-    if (event.pointerType === 'mouse' && event.buttons === 0) return void fingers.delete(event.pointerId);
+    if (event.pointerType === 'mouse' && event.buttons === 0) return pressCancel(event.pointerId);
     const now = { x: event.clientX, y: event.clientY };
     const other = [...fingers].find(([id]) => id !== event.pointerId)?.[1] ?? before;
     const otherNow = other === before ? now : other;
     fingers.set(event.pointerId, now);
-    tryDraft(dragView(draft, { width, height }, before, other, now, otherNow));
+    tryDraft(moveDraft(before, other, now, otherNow));
   }
 
   function placeWheel(event: WheelEvent) {
     if (!placing || !draft) return;
     event.preventDefault();
     const at = { x: event.clientX, y: event.clientY };
+    // En la vista propia la rueda acerca la escena; en el mapa, agranda el recuadro.
     const factor = Math.exp(-event.deltaY * 0.0015);
-    tryDraft(dragView(draft, { width, height }, at, { x: at.x + 1, y: at.y }, at, { x: at.x + factor, y: at.y }));
+    tryDraft(moveDraft(at, { x: at.x + 1, y: at.y }, at, { x: at.x + factor, y: at.y }));
+    if (mapMode) fitMap();
   }
 
   function keepGoing() {
@@ -450,7 +503,7 @@
   // Quien entra con la función andando, o quien dirige al sumarse, no espera a nadie: ve la escena entera hasta elegir lugar.
   $effect(() => {
     if (homography || !client.connected || room.phase !== 'showing') return;
-    const fit = overviewHomography(untrack(() => calibratedQuads(room)), width / height);
+    const fit = overviewHomography(untrack(otherQuads), width / height);
     client.send({ type: 'place', status: 'overview', homography: [...fit] });
   });
 </script>
@@ -481,11 +534,30 @@
 {#if !homography}
   <main class="fill center"><p class="muted">Entrando a la función…</p></main>
 {:else if placing}
+  {#if outlines}
+    <svg class="outlines" viewBox="0 0 {width} {height}" aria-hidden="true">
+      {#each outlines.others as other (other.label)}
+        <polygon points={other.points} style:stroke={other.color} style:fill={other.color} />
+        <text x={other.x} y={other.y} style:fill={other.color}>{other.label}</text>
+      {/each}
+      {#if outlines.mine}
+        <polygon class="mine" points={outlines.mine.points} />
+        <text class="mine" x={outlines.mine.x} y={outlines.mine.y}>Vos</text>
+      {/if}
+    </svg>
+  {/if}
   <div class="placing">
-    <p>Arrastrá y pellizcá hasta que lo que ves coincida con tu lugar.</p>
+    <p>
+      {#if mapMode}
+        Mové y pellizcá tu recuadro hasta donde está tu pantalla entre las demás.
+      {:else}
+        Arrastrá y pellizcá hasta que lo que ves coincida con tu lugar. Los recuadros son las otras pantallas.
+      {/if}
+    </p>
     <div class="row">
       <button onclick={confirmPlacing}>✓ Listo</button>
-      <button class="secondary" onclick={seeEverything}>Ver todo</button>
+      <button class="secondary" onclick={switchMode}>{mapMode ? '👁 Mi vista' : '🗺 Mapa'}</button>
+      <button class="secondary" onclick={justWatch}>Solo mirar</button>
       <button class="secondary" onclick={cancelPlacing}>Cancelar</button>
     </div>
   </div>
@@ -530,7 +602,7 @@
   }
   .corner {
     position: fixed;
-    top: 0.5rem;
+    top: max(0.5rem, env(safe-area-inset-top));
     right: 0.5rem;
     display: flex;
     gap: 0.4rem;
@@ -548,7 +620,7 @@
   .notice {
     position: fixed;
     left: 50%;
-    top: 0.6rem;
+    top: max(0.6rem, env(safe-area-inset-top));
     transform: translateX(-50%);
     display: flex;
     gap: 0.6rem;
@@ -568,12 +640,43 @@
     font: inherit;
     text-decoration: underline;
   }
+  .outlines {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .outlines polygon {
+    fill-opacity: 0.12;
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+  }
+  .outlines text {
+    font-size: 1.1rem;
+    font-weight: 800;
+    text-anchor: middle;
+    dominant-baseline: central;
+    paint-order: stroke;
+    stroke: rgba(11, 13, 18, 0.8);
+    stroke-width: 3px;
+  }
+  .outlines polygon.mine {
+    fill: #fff;
+    fill-opacity: 0.22;
+    stroke: #fff;
+    stroke-width: 4;
+    stroke-dasharray: 10 6;
+  }
+  .outlines text.mine {
+    fill: #fff;
+  }
   .placing {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    padding: 0.7rem;
+    padding: 0.7rem 0.7rem max(0.7rem, env(safe-area-inset-bottom));
     display: grid;
     gap: 0.5rem;
     justify-items: center;
@@ -586,16 +689,18 @@
   }
   .placing .row {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 0.5rem;
   }
   .placing button {
-    padding: 0.5rem 0.9rem;
-    font-size: 0.9rem;
+    padding: 0.5rem 0.8rem;
+    font-size: 0.85rem;
   }
   .sensors {
     position: fixed;
     left: 50%;
-    bottom: 1rem;
+    bottom: max(1rem, env(safe-area-inset-bottom));
     transform: translateX(-50%);
     font-size: 0.85rem;
     padding: 0.45rem 0.9rem;
@@ -604,7 +709,7 @@
   .hint {
     position: fixed;
     left: 50%;
-    bottom: 0.6rem;
+    bottom: max(0.6rem, env(safe-area-inset-bottom));
     transform: translateX(-50%);
     pointer-events: none;
     font-size: 0.8rem;
@@ -637,7 +742,7 @@
   .toast {
     position: fixed;
     left: 50%;
-    top: 1rem;
+    top: max(1rem, env(safe-area-inset-top));
     transform: translateX(-50%);
     background: var(--bad);
     color: #fff;

@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { isRoomCode } from '@vitral/shared/protocol';
   import { ROOMS_URL } from '../lib/config';
+  import HomeScreenTip from './HomeScreenTip.svelte';
 
   let { invalidCode = null }: { invalidCode?: string | null } = $props();
 
@@ -52,6 +53,7 @@
   </form>
 
   {#if error}<p class="error">{error}</p>{/if}
+  <HomeScreenTip />
 </main>
 
 <style>

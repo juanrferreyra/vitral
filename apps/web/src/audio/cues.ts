@@ -1,6 +1,6 @@
 import { invert, project, type Mat3, type Vec2 } from '@vitral/shared/geometry';
 
-export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble' | 'bell' | 'shoal' | 'swirl' | 'glint' | 'burst' | 'current' | 'sing' | 'pluck' | 'clap';
+export type SoundKind = 'comet' | 'hop' | 'longJump' | 'spring' | 'land' | 'goal' | 'light' | 'go' | 'car' | 'finish' | 'skid' | 'coin' | 'cannon' | 'portal' | 'zip' | 'stomp' | 'bump' | 'launch' | 'boom' | 'zap' | 'thunder' | 'chomp' | 'wave' | 'crackle' | 'rain' | 'rumble' | 'bell' | 'shoal' | 'swirl' | 'glint' | 'burst' | 'current' | 'sing' | 'pluck' | 'clap' | 'drum' | 'shake';
 
 /** Algo que suena en un instante y un lugar del lienzo (segundos de reproducción). */
 export interface SoundEvent {

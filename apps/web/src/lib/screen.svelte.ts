@@ -20,6 +20,13 @@ function fullscreenActive(): boolean {
   return Boolean(document.fullscreenElement ?? (document as PrefixedDocument).webkitFullscreenElement);
 }
 
+/**
+ * En iPhone una página no puede pedir pantalla completa: Safari siempre deja sus barras. La única manera es abrirla
+ * desde un ícono de la pantalla de inicio, y eso lo tiene que hacer la persona.
+ */
+const installed = (navigator as Navigator & { standalone?: boolean }).standalone === true || window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+export const needsHomeScreen = /iPhone|iPod/.test(navigator.userAgent) && !installed;
+
 export const screenState = $state({ fullscreen: fullscreenActive() });
 
 const syncFullscreen = () => (screenState.fullscreen = fullscreenActive());
@@ -56,7 +63,8 @@ function requestFullscreen(): void {
 
 /**
  * Debe llamarse dentro de un toque del usuario: pantalla completa, pantalla siempre encendida, permiso de los sensores
- * de movimiento y sonido. En iPhone no hay pantalla completa para páginas; funciona igual porque se calibra el viewport visible.
+ * de movimiento y sonido. En iPhone no hay pantalla completa para páginas (ver `needsHomeScreen`); funciona igual porque se
+ * calibra el viewport visible.
  */
 export async function prepareScreen(): Promise<void> {
   requestFullscreen();

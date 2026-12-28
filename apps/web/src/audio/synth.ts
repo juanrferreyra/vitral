@@ -426,6 +426,15 @@ const RECIPES: Record<SoundKind, (voice: Voice, when: number, pitch: number, cue
   clap(v, when) {
     for (const [late, level] of [[0, 0.3], [0.012, 0.4]] as const) v.hiss(when + late, 0.12, 'bandpass', [[0, 1500]], 1.3, v.envelope(when + late, level, 0.002, 0.11));
   },
+  /** Bombo: un grave que cae en picada, con el golpe del parche. */
+  drum(v, when) {
+    v.tone('sine', when, 0.32, [[0, 150], [0.09, 52], [0.3, 44]], v.envelope(when, 0.9, 0.003, 0.3));
+    v.hiss(when, 0.03, 'lowpass', [[0, 900]], 0.7, v.envelope(when, 0.25, 0.002, 0.03));
+  },
+  /** Maracas: un soplo corto y agudo. */
+  shake(v, when) {
+    v.hiss(when, 0.07, 'highpass', [[0, 5200]], 0.8, v.envelope(when, 0.16, 0.004, 0.06));
+  },
   /** Cometa: aire que se acerca, un grave que pasa por debajo y un acorde de cristal que queda flotando, afinado a su nota. */
   comet(v, when, pitch) {
     const note = RIVER_NOTE * pitch;
