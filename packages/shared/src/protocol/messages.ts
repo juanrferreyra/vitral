@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const PROTOCOL_VERSION = 18;
+export const PROTOCOL_VERSION = 19;
 
 /** Sin letras que se confundan al dictarlas o leerlas (I/1, O/0). */
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -134,6 +134,8 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('viewport'), viewport: viewportSchema }),
   z.object({ type: z.literal('ready'), ready: z.boolean() }),
+  /** Cambia el nombre con que los demás ven esta pantalla. */
+  z.object({ type: z.literal('rename'), name: z.string().trim().min(1).max(40) }),
   z.object({ type: z.literal('claimDirector') }),
   z.object({ type: z.literal('releaseDirector') }),
   z.object({ type: z.literal('pattern'), markers: z.array(markerPlacementSchema).max(MARKERS_PER_DEVICE) }),

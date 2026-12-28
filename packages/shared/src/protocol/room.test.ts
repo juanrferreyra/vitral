@@ -287,8 +287,18 @@ describe('reproducción', () => {
     expect(parseClientMessage({ type: 'tap' })).toEqual({ type: 'tap' });
   });
 
+  it('deja a cada uno cambiarse el nombre, sin tocar el de los demás ni aceptar uno vacío', () => {
+    const renamed = apply(roomWith(juan, ana), ana, { type: 'rename', name: 'Compu Desubicada' });
+
+    expect(renamed.devices.find((device) => device.id === ana)!.name).toBe('Compu Desubicada');
+    expect(renamed.devices.find((device) => device.id === juan)!.name).toBe('Celu');
+    expect(apply(racingRoom(), ana, { type: 'rename', name: 'Otra' }).devices.find((device) => device.id === ana)!.name).not.toBe('Otra');
+    expect(parseClientMessage({ type: 'rename', name: '   ' })).toBeNull();
+    expect(parseClientMessage({ type: 'rename', name: '  Lu  ' })).toEqual({ type: 'rename', name: 'Lu' });
+  });
+
   it('ignora los toques sin una escena interactiva en marcha, de quien no muestra la escena y las ráfagas', () => {
-    const otherScene = racingRoom({ ...race, id: 'names' });
+    const otherScene = racingRoom({ ...race, id: 'vida' });
     const paused = at(racingRoom(), juan, { type: 'pause' }, 15_000);
     const firstTap = at(racingRoom(), ana, { type: 'tap' }, 20_000);
     const burst = at(firstTap, ana, { type: 'tap' }, 20_000 + TAP_INTERVAL_MS / 2);

@@ -36,6 +36,7 @@ export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['snake', 72],
   ['river', 10],
   ['band', 10],
+  ['names', 50],
   ['blackhole', 320],
 ]);
 /** Topes dentro de la ventana: lo que pasa de acá se rechaza, nunca desaloja un toque anterior. */
@@ -166,6 +167,10 @@ export function applyMessage(room: RoomState, deviceId: string, message: ClientM
       return touched(updateDevice(room, deviceId, viewportPatch(room.devices.find((d) => d.id === deviceId)!, message.viewport)));
     case 'ready':
       return touched(updateDevice(room, deviceId, { ready: message.ready }));
+    case 'rename':
+      // Con la función en marcha no: hay escenas que arman lo que muestran con los nombres, y cambiaría lo ya pasado.
+      if (room.phase === 'showing') return { ok: true, room };
+      return touched(updateDevice(room, deviceId, { name: message.name }));
     case 'claimDirector': {
       const current = room.devices.find((d) => d.id === room.directorId);
       if (current?.connected && current.id !== deviceId) {

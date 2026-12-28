@@ -33,12 +33,56 @@ function guessDeviceName(): string {
   return 'Compu';
 }
 
-export function deviceName(): string {
-  return localStorage.getItem(NAME_KEY) || guessDeviceName();
+/** Apodos para que nadie tenga que escribir su nombre: el aparato con un adjetivo, que concuerda con él. */
+const HIS = ['Deforme', 'Presumido', 'Dormilón', 'Chismoso', 'Atolondrado', 'Rezongón', 'Despeinado', 'Distraído', 'Mimoso', 'Cabezón', 'Pachorriento', 'Bailarín', 'Trasnochado', 'Exagerado'];
+const HERS = ['Desubicada', 'Presumida', 'Dormilona', 'Chismosa', 'Atolondrada', 'Rezongona', 'Despeinada', 'Distraída', 'Mimosa', 'Cabezona', 'Pachorrienta', 'Bailarina', 'Trasnochada', 'Exagerada'];
+const FEMININE = new Set(['Compu', 'Tablet']);
+
+/** Un apodo para un aparato (`random` entre 0 y 1 elige cuál). */
+export function funnyName(device: string, random: number): string {
+  const nicknames = FEMININE.has(device) ? HERS : HIS;
+  return `${device} ${nicknames[Math.min(nicknames.length - 1, Math.floor(random * nicknames.length))]}`;
 }
 
+/** Otro apodo para este aparato, distinto de `current`. */
+export function anotherName(current: string): string {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const name = funnyName(guessDeviceName(), Math.random());
+    if (name !== current) return name;
+  }
+  return current;
+}
+
+/** El nombre de este aparato: el que se eligió, o un apodo que queda guardado para que no cambie en cada visita. */
+export function deviceName(): string {
+  if (!current) {
+    current = read(sessionStorage) || read(localStorage) || funnyName(guessDeviceName(), Math.random());
+    saveDeviceName(current);
+  }
+  return current;
+}
+
+// El de la pestaña manda: otra ventana de la misma compu es otra pantalla, y no tiene que cambiarle el nombre a esta.
+let current = '';
+
+function read(storage: Storage): string {
+  try {
+    return storage.getItem(NAME_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Guarda el nombre para esta pestaña y para la próxima visita. Si el navegador no deja guardar, vale mientras dure la página. */
 export function saveDeviceName(name: string): void {
-  localStorage.setItem(NAME_KEY, name.trim());
+  current = name.trim();
+  for (const storage of [sessionStorage, localStorage]) {
+    try {
+      storage.setItem(NAME_KEY, current);
+    } catch {
+      continue;
+    }
+  }
 }
 
 const PALETTE = [

@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import QRCode from 'qrcode';
   import { chime } from '../audio/synth';
-  import { colorFor } from '../lib/device';
+  import { anotherName, colorFor, saveDeviceName } from '../lib/device';
   import { joinUrl } from '../lib/config';
   import { prepareScreen } from '../lib/screen.svelte';
   import HomeScreenTip from './HomeScreenTip.svelte';
@@ -16,6 +17,22 @@
   let showQr = $state(true);
   let copied = $state(false);
   const canShare = typeof navigator.share === 'function';
+  let name = $state(untrack(() => client.me?.name ?? ''));
+  let editing = $state(false);
+
+  $effect(() => {
+    const fromRoom = me.name;
+    if (!untrack(() => editing)) name = fromRoom;
+  });
+
+  /** El nombre se manda al terminar de escribirlo: vacío vuelve al que tenía. */
+  function rename(next: string) {
+    const wanted = next.trim();
+    name = wanted || me.name;
+    if (!wanted || wanted === me.name) return;
+    saveDeviceName(wanted);
+    client.send({ type: 'rename', name: wanted });
+  }
 
   /** Para sumar dispositivos que no pueden escanear (otra ventana de la compu, alguien por WhatsApp). */
   async function shareLink() {
@@ -57,7 +74,10 @@
   <header>
     <div class="badge" style:background={colorFor(me.number)}>{me.number + 1}</div>
     <div>
-      <div class="name">{me.name}</div>
+      <div class="name-row">
+        <input class="name" bind:value={name} maxlength="24" aria-label="Tu nombre" autocomplete="off" enterkeyhint="done" onfocus={() => (editing = true)} onblur={() => { editing = false; rename(name); }} onkeydown={(event) => event.key === 'Enter' && !event.isComposing && event.currentTarget.blur()} />
+        <button class="secondary small" title="Otro apodo" aria-label="Otro apodo" onclick={() => rename(anotherName(me.name))}>🎲</button>
+      </div>
       <div class="muted">Grupo <strong class="code">{client.code}</strong> · {readyCount}/{screens.length} listos</div>
     </div>
   </header>
@@ -116,9 +136,17 @@
     color: #0b0d12;
     flex-shrink: 0;
   }
+  .name-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
   .name {
-    font-size: 1.4rem;
+    flex: 1;
+    min-width: 0;
+    font-size: 1.3rem;
     font-weight: 700;
+    padding: 0.2rem 0.5rem;
   }
   .code {
     color: var(--text);
