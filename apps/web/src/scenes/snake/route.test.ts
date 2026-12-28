@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { insideQuad, type Vec2 } from '@vitral/shared/geometry';
 import { MAX_TAPS_PER_DEVICE, TAP_LEAD_MS, TAP_WINDOWS, type SceneTap } from '@vitral/shared/protocol';
-import { buildRoute, CYCLE, DIVE, EMERGE, lengthAt, PENDING, RELEVANT, SEG, SPEED, TURN } from './route';
+import { BASE, buildRoute, DIVE, EMERGE, GOLD, HOLD_FOR_MUSHROOM, KINDS, LONGEST, MUSHROOM, PENDING, RELEVANT, SHED, SPEED, TURN } from './route';
 
 function screenAt(x: number, y: number): Vec2[] {
   return [
@@ -66,12 +66,12 @@ describe('serpiente', () => {
     const tap = { device: 13, at: 9.1 };
     const unchanged = Array.from({ length: 50 }, (_, k) => (k * tap.at) / 49);
     const tapped = route.fruitsAt(tap.at, [tap]).find((fruit) => fruit.device === 13)!;
-    const justAfter = tap.at + 0.5;
 
     unchanged.forEach((t) => expect(route.head(t, [tap])).toEqual(route.head(t, [])));
     expect(insideQuad(row[3]!, tapped.at)).toBe(true);
     expect(route.fruitsAt(tap.at - 0.01, [tap]).some((fruit) => fruit.device !== null)).toBe(false);
-    expect(distance(route.head(justAfter, [tap]), tapped.at)).toBeCloseTo(distance(route.head(tap.at, [tap]), tapped.at) - speed * 0.5, 9);
+    expect(distance(route.head(tap.at + 0.2, [tap]), route.head(tap.at + 0.2, []))).toBeGreaterThan(0);
+    expect(distance(route.head(tapped.eatenAt, [tap]), tapped.at)).toBeLessThan(1e-9);
     expect(route.fruitsAt(tapped.eatenAt + 0.01, [tap]).some((fruit) => fruit.device !== null)).toBe(false);
   });
 
@@ -233,20 +233,148 @@ describe('serpiente', () => {
     expect(route.bodyAt(-3, [], 0.02)).toEqual(body);
   });
 
-  it('el cuerpo crece con cada fruta y al cerrar la vuelta se achica de a poco', () => {
-    const lengths = Array.from({ length: 2000 }, (_, k) => lengthAt((k * 2.5 * CYCLE * SEG) / 2000));
-    const largestJump = Math.max(...lengths.slice(1).map((length, k) => Math.abs(length - lengths[k]!)));
-    const route = buildRoute(options);
-    const fifthFruit = route.eatenBetween(0, 60, [])[4]!;
-    const tap = [{ device: 12, at: 5.3 }];
-    const tapped = route.eatenBetween(0, 60, tap).find((fruit) => fruit.device === 12)!;
+  it('si la desvían cuando ya salió de una fruta de su recorrido rumbo a la siguiente, no vuelve a comerse la que dejó atrás', () => {
+    const scenarios = [9, 31, 58, 104].flatMap((seed) => {
+      const route = buildRoute({ ...options, seed });
+      const first = { device: 13, at: 3.2 };
+      const rejoined = route.eatenBetween(0, TURN, [first]).filter((fruit) => fruit.device === null && fruit.eatenAt > first.at);
+      return [0.15, 0.6, 1.1].map((later) => ({ route, taps: [first, { device: 11, at: rejoined[0]!.eatenAt + later }, { device: 12, at: rejoined[0]!.eatenAt + later + 6 }] }));
+    });
 
-    expect(lengthAt(5 * SEG + 0.1)).toBeGreaterThan(lengthAt(0.1));
-    expect(lengthAt((CYCLE - 0.5) * SEG)).toBeGreaterThan(lengthAt((CYCLE + 1.5) * SEG));
-    expect(largestJump).toBeLessThanOrEqual(lengthAt(SEG) - lengthAt(0) + 1e-9);
-    expect(route.lengthAt(fifthFruit.eatenAt + 0.01, [])).toBeGreaterThan(route.lengthAt(fifthFruit.eatenAt - 0.01, []));
-    expect(route.lengthAt(tapped.eatenAt + 0.01, tap)).toBeGreaterThan(route.lengthAt(tapped.eatenAt - 0.01, tap));
-    expect(route.lengthAt(tap[0]!.at + 0.01, tap)).toBe(route.lengthAt(tap[0]!.at - 0.01, tap));
+    scenarios.forEach(({ route, taps }) => {
+      const fromRoute = route.eatenBetween(0, TURN - DIVE, taps).filter((fruit) => fruit.device === null).map((fruit) => fruit.index);
+      expect(fromRoute.length).toBeGreaterThan(3);
+      expect(fromRoute).toEqual(fromRoute.map((_, k) => fromRoute[0]! + k));
+    });
+  });
+
+  it('un toque no cambia el largo, las mudas ni las frutas de antes de él, aunque después haya hongos y más toques', () => {
+    const route = buildRoute(options);
+    const mushroom = { from: { x: 0.7, y: 0.35 }, to: { x: 0.7, y: 0.35 }, hold: 1 };
+    const taps: SceneTap[] = [{ device: 13, at: 3.2 }, { device: 12, at: 8.4, gesture: mushroom }, { device: 10, at: 15.7 }, { device: 11, at: 16.9 }, { device: 12, at: 24.3, gesture: mushroom }];
+    const seenAt = (time: number, known: SceneTap[]) => ({ length: route.lengthAt(time, known), molts: route.moltsAt(time, known), fruits: route.fruitsAt(time, known), head: route.head(time, known) });
+
+    taps.forEach((tap, k) => {
+      const justBefore = tap.at - 0.001;
+      expect(seenAt(justBefore, taps)).toEqual(seenAt(justBefore, taps.slice(0, k)));
+      expect(route.eatenBetween(0, justBefore, taps)).toEqual(route.eatenBetween(0, justBefore, taps.slice(0, k)));
+    });
+  });
+
+  it('la que vuelve a salir después de hundirse no deja una piel que nunca mudó', () => {
+    const route = buildRoute(options);
+    const step = 0.05;
+    const firstMolt = Array.from({ length: 8000 }, (_, k) => k * step).find((time) => route.moltsAt(time, []) === 1)!;
+    const turn = Math.floor(firstMolt / TURN);
+    const diverted = [{ device: 12, at: turn * TURN + 1 }];
+    const afterSurfacing = (turn + 1) * TURN + 0.5;
+    const moltedLateInTurn = Array.from({ length: 400 }, (_, k) => 5 + k).map((seed) => {
+      const other = buildRoute({ ...options, seed });
+      const molt = Array.from({ length: 5000 }, (_, k) => k * 0.1).find((time) => other.moltsAt(time, []) === 1);
+      return { other, molt };
+    }).find(({ molt }) => molt !== undefined && molt % TURN > TURN - 3)!;
+    const lateTurn = Math.floor(moltedLateInTurn.molt! / TURN);
+    const justSurfaced = (lateTurn + 1) * TURN + 0.5;
+
+    expect(route.lastMolt(afterSurfacing, diverted)).toBeNull();
+    expect(moltedLateInTurn.other.lastMolt(justSurfaced, [])).not.toBeNull();
+    expect(moltedLateInTurn.other.lastMolt(justSurfaced, [{ device: 12, at: lateTurn * TURN + 1 }])).toBeNull();
+  });
+
+  it('nunca dobla en seco: va a buscar la fruta con una curva, aunque se la pongan justo atrás, al costado o mientras va por otra', () => {
+    const route = buildRoute(options);
+    const stride = 0.01;
+    const sharpestTurn = (taps: SceneTap[], from: number, to: number) => {
+      const heads = Array.from({ length: Math.round((to - from) / stride) + 1 }, (_, k) => route.head(from + k * stride, taps));
+      const courses = heads.slice(1).map((head, k) => Math.atan2(head.y - heads[k]!.y, head.x - heads[k]!.x));
+      return Math.max(...courses.slice(1).map((course, k) => Math.abs(Math.atan2(Math.sin(course - courses[k]!), Math.cos(course - courses[k]!)))));
+    };
+    const around = (time: number) => {
+      const [head, earlier] = [route.head(time, []), route.head(time - 0.3, [])];
+      const beside = { x: head.x + (head.y - earlier.y), y: head.y - (head.x - earlier.x) };
+      const justAhead = { x: head.x + 0.2 * (head.x - earlier.x), y: head.y + 0.2 * (head.y - earlier.y) };
+      return [earlier, beside, justAhead].flatMap((spot) => {
+        const owner = ownerOfEachScreen[row.findIndex((quad) => insideQuad(quad, spot))];
+        return owner === undefined ? [] : [{ device: owner, at: time, gesture: { from: spot, to: spot, hold: 0 } }];
+      });
+    };
+    const awkwardFruits = Array.from({ length: 230 }, (_, k) => 2 + k * 0.1).flatMap(around);
+    const backOnRoute = (tap: SceneTap) => route.eatenBetween(tap.at, tap.at + 45, [tap]).filter((fruit) => fruit.device === null)[1]!.eatenAt;
+    const chained: SceneTap[] = [{ device: 13, at: 3.2 }, { device: 10, at: 3.9 }, { device: 12, at: 4.4 }, { device: 11, at: 9.7 }];
+
+    expect(awkwardFruits.length).toBeGreaterThan(200);
+    awkwardFruits.forEach((tap) => expect(sharpestTurn([tap], tap.at - 0.2, backOnRoute(tap) + 1)).toBeLessThan(0.6));
+    expect(sharpestTurn(chained, 2, 30)).toBeLessThan(0.6);
+    expect(sharpestTurn([], 0, 30)).toBeLessThan(0.6);
+  });
+
+  it('entre todas las pantallas reparten los tipos de fruta: con pocas cada una pone varios, y mantener apretado pone un hongo', () => {
+    const kindsPlacedBy = (screens: Vec2[][], owners: number[], device: number) => {
+      const route = buildRoute({ screens, seed: 4, owners, scale: 0.15 });
+      return new Set(Array.from({ length: 40 }, (_, k) => 2 + k * 0.31).map((at) => route.fruitsAt(at, [{ device, at }]).find((fruit) => fruit.device === device)!.kind));
+    };
+    const pair = row.slice(0, 2);
+    const eight = Array.from({ length: 8 }, (_, k) => screenAt(k * 0.3, 0.3));
+    const eightOwners = eight.map((_, k) => 20 + k);
+    const route = buildRoute(options);
+    const held = (hold: number) => ({ device: 12, at: 5.3, gesture: { from: { x: 0.7, y: 0.35 }, to: { x: 0.7, y: 0.35 }, hold } });
+    const placedKind = (tap: SceneTap) => route.fruitsAt(tap.at, [tap]).find((fruit) => fruit.device === 12)!.kind;
+
+    expect(kindsPlacedBy(pair, [10, 11], 10)).toEqual(new Set([0, 2, 4]));
+    expect(kindsPlacedBy(pair, [10, 11], 11)).toEqual(new Set([1, 3, 5]));
+    expect(kindsPlacedBy([row[0]!], [10], 10).size).toBe(KINDS);
+    expect(new Set(ownerOfEachScreen.flatMap((device) => [...kindsPlacedBy(row, ownerOfEachScreen, device)])).size).toBe(KINDS);
+    eightOwners.forEach((device) => expect(kindsPlacedBy(eight, eightOwners, device).size).toBe(1));
+    expect(new Set(eightOwners.flatMap((device) => [...kindsPlacedBy(eight, eightOwners, device)])).size).toBe(KINDS);
+    expect(placedKind(held(HOLD_FOR_MUSHROOM + 0.01))).toBe(MUSHROOM);
+    expect(placedKind(held(HOLD_FOR_MUSHROOM - 0.01))).toBeLessThan(KINDS);
+    expect(placedKind(held(HOLD_FOR_MUSHROOM - 0.01))).toBe(placedKind({ device: 12, at: 5.3 }));
+  });
+
+  it('crece con cada fruta, más con la dorada, y un hongo la achica de a poco, nunca por debajo de como empezó', () => {
+    const route = buildRoute(options);
+    const settle = 2;
+    const onTime = route.eatenBetween(0, 200, []);
+    const growthFrom = (fruit: { eatenAt: number }, taps: SceneTap[]) => route.lengthAt(fruit.eatenAt + settle, taps) - route.lengthAt(fruit.eatenAt - 0.01, taps);
+    const common = onTime.slice(1, 12).find((fruit, k) => fruit.kind < KINDS && onTime[k + 2]!.eatenAt - fruit.eatenAt > settle)!;
+    const golden = onTime.find((fruit, k) => fruit.kind === GOLD && onTime[k + 1]!.eatenAt - fruit.eatenAt > settle && route.moltsAt(fruit.eatenAt + settle, []) === route.moltsAt(fruit.eatenAt - 1, []))!;
+    const mushroomAt = (at: number): SceneTap => ({ device: 12, at, gesture: { from: { x: 0.7, y: 0.35 }, to: { x: 0.7, y: 0.35 }, hold: 1 } });
+    const late = [mushroomAt(40)];
+    const early = [mushroomAt(1.2)];
+    const eatenLate = route.eatenBetween(0, 60, late).find((fruit) => fruit.kind === MUSHROOM)!;
+    const eatenEarly = route.eatenBetween(0, 60, early).find((fruit) => fruit.kind === MUSHROOM)!;
+    const whileShrinking = route.lengthAt(eatenLate.eatenAt + 0.4, late);
+
+    expect(onTime.some((fruit) => fruit.kind === GOLD)).toBe(true);
+    expect(new Set(onTime.filter((fruit) => fruit.kind < KINDS).map((fruit) => fruit.kind)).size).toBe(KINDS);
+    expect(onTime[0]!.kind).toBeLessThan(KINDS);
+    expect(growthFrom(common, [])).toBeGreaterThan(0);
+    expect(growthFrom(golden, [])).toBeGreaterThan(2.5 * growthFrom(common, []));
+    expect(route.lengthAt(eatenLate.eatenAt + settle, late)).toBeLessThan(route.lengthAt(eatenLate.eatenAt - 0.01, late) - 3 * growthFrom(common, []));
+    expect(whileShrinking).toBeLessThan(route.lengthAt(eatenLate.eatenAt - 0.01, late));
+    expect(whileShrinking).toBeGreaterThan(route.lengthAt(eatenLate.eatenAt + settle, late));
+    expect(route.lengthAt(eatenEarly.eatenAt + settle, early)).toBeCloseTo(BASE);
+    expect(route.lengthAt(late[0]!.at + 0.01, late)).toBeCloseTo(route.lengthAt(late[0]!.at - 0.01, late), 3);
+  });
+
+  it('cuando no da más de larga muda la piel: queda chica, con otro color, y la piel vieja se ve un rato', () => {
+    const route = buildRoute(options);
+    const step = 0.05;
+    const lengths = Array.from({ length: 8000 }, (_, k) => route.lengthAt(k * step, []));
+    const firstMolt = Array.from({ length: 8000 }, (_, k) => k * step).find((time) => route.moltsAt(time, []) === 1)!;
+    const largestJump = Math.max(...lengths.slice(1).map((length, k) => Math.abs(length - lengths[k]!)));
+
+    expect(firstMolt).toBeGreaterThan(90);
+    expect(Math.max(...lengths)).toBeLessThan(LONGEST);
+    expect(Math.max(...lengths)).toBeGreaterThan(LONGEST - 0.2);
+    expect(Math.min(...lengths)).toBeCloseTo(BASE);
+    expect(largestJump).toBeLessThan(0.3);
+    expect(route.lengthAt(firstMolt - 0.1, [])).toBeGreaterThan(LONGEST - 0.2);
+    expect(route.lengthAt(firstMolt + 3, [])).toBeLessThan(BASE + 0.2);
+    expect(route.lastMolt(firstMolt - 0.1, [])).toBeNull();
+    expect(route.lastMolt(firstMolt + 1, [])).toBeCloseTo(firstMolt, 1);
+    expect(route.lastMolt(firstMolt + SHED + 0.1, [])).toBeNull();
+    expect(route.moltsAt(lengths.length * step, [])).toBeGreaterThan(1);
   });
 
   it('el cuerpo sigue el camino que hizo la cabeza, también el de una salida de hace un rato, y mide lo que le toca', () => {

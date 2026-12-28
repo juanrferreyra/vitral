@@ -33,7 +33,7 @@ export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['hopper', 120],
   ['fireworks', 10],
   ['lightning', 10],
-  ['snake', 66],
+  ['snake', 72],
   ['river', 10],
   ['band', 10],
   ['blackhole', 320],
