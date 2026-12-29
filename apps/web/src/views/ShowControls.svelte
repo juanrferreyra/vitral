@@ -1,9 +1,8 @@
 <script lang="ts">
   import type { RotatedRect } from '@vitral/shared/geometry';
   import { contentKey, type Content } from '@vitral/shared/protocol';
-  import { SCENES, VIDEOS, findScene, findVideo } from '../content/catalog';
-  import { calibratedQuads, calibratedScreens, sceneContent, staleScene, startFraming } from '../director/framing';
-  import { TEST_IMAGE_ASPECT } from '../render/testImage';
+  import { SCENES, VIDEOS, findScene } from '../content/catalog';
+  import { calibratedQuads, calibratedScreens, contentAspect, sceneContent, staleScene, startFraming } from '../director/framing';
   import type { RoomClient } from '../net/roomClient.svelte';
 
   let {
@@ -48,12 +47,8 @@
     const next = sceneContent(content.id, quads, content.seed, screens.map((screen) => screen.owner));
     editing = false;
     // En las escenas que se encuadran, el encuadre que eligió quien dirige se conserva.
-    const framing = framable && room.framing ? room.framing : startFraming(next, quads, aspectOf(next));
+    const framing = framable && room.framing ? room.framing : startFraming(next, quads, contentAspect(next));
     client.send({ type: 'setContent', content: next, framing, resume: true });
-  }
-
-  function aspectOf(next: Content): number {
-    return next.kind === 'video' ? (findVideo(next.id)?.aspect ?? 16 / 9) : TEST_IMAGE_ASPECT;
   }
 
   function choose(value: string) {
@@ -68,7 +63,7 @@
           ? sceneContent(id!, quads, Math.floor(Math.random() * 2 ** 31), screens.map((screen) => screen.owner))
           : { kind: 'testImage' };
     editing = false;
-    client.send({ type: 'setContent', content: next, framing: startFraming(next, quads, aspectOf(next)) });
+    client.send({ type: 'setContent', content: next, framing: startFraming(next, quads, contentAspect(next)) });
   }
 </script>
 
@@ -96,7 +91,7 @@
 </div>
 
 <p class="status muted">
-  Cargado en {loaded}/{screens.length} pantallas
+  {screens.length ? `Cargado en ${loaded}/${screens.length} pantallas` : 'Sin otras pantallas'}
   {#if client.clockError !== null}· reloj ±{client.clockError} ms{/if}
 </p>
 
@@ -134,7 +129,7 @@
   {#if editing && content}
     <button
       class="secondary small"
-      onclick={() => onFraming(startFraming(content, (content.kind === 'scene' && content.screens) || calibratedQuads(room), aspectOf(content)))}
+      onclick={() => onFraming(startFraming(content, (content.kind === 'scene' && content.screens) || calibratedQuads(room), contentAspect(content)))}
     >
       Centrar
     </button>

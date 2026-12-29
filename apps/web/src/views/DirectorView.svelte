@@ -5,7 +5,7 @@
   import type { DetectRequest, DetectResponse } from '../calibration/detector.worker';
   import DetectorWorker from '../calibration/detector.worker?worker';
   import { MarkerAccumulator, solveCalibration, type DeviceSolution } from '../calibration/solve';
-  import { coverScreens, movePlace, pinch, rotateAround, screenAt, startPlace, zoomAround } from '../director/framing';
+  import { coverScreens, movePlace, photoless, pinch, rotateAround, screenAt, startPlace, zoomAround } from '../director/framing';
   import { findScene, findVideo } from '../content/catalog';
   import { cameraFor, zoomed, zoomFor } from '../scenes/blackhole/well';
   import { colorFor } from '../lib/device';
@@ -47,6 +47,9 @@
 
   const room = $derived(client.room!);
   const calibrating = $derived(room.phase === 'calibrating');
+  /** Sin foto no hay nada que mirar por la cámara: no se abre (ni se pide el permiso) hasta que haga falta calibrar. */
+  const noPhoto = $derived(photoless(room));
+  let openCamera: (() => void) | undefined;
   const screens = $derived(room.devices.filter((d) => d.id !== client.you && d.connected));
   const targets = $derived(
     screens.filter((d) => d.markers?.length).map((d) => ({ deviceId: d.id, markers: d.markers! })),
@@ -582,8 +585,11 @@
       }
     }
 
-    if (navigator.mediaDevices) void startCamera();
-    else cameraError = 'Este navegador no da acceso a la cámara (¿la página es HTTPS?).';
+    openCamera = () => {
+      openCamera = undefined;
+      if (navigator.mediaDevices) void startCamera();
+      else cameraError = 'Este navegador no da acceso a la cámara (¿la página es HTTPS?).';
+    };
 
     const onResize = () => drawOverlay();
     window.addEventListener('resize', onResize);
@@ -597,6 +603,11 @@
       stream?.getTracks().forEach((t) => t.stop());
       window.removeEventListener('resize', onResize);
     };
+  });
+
+  // Va después de onMount: para cuando corre, `openCamera` ya existe.
+  $effect(() => {
+    if (!noPhoto) untrack(() => openCamera?.());
   });
 
   $effect(() => {
@@ -642,6 +653,8 @@
       </p>
     {:else if editing}
       <p class="hint">Arrastrá para mover; con dos dedos, escalá y rotá. <span class="muted">En la compu: rueda = zoom, Shift + rueda = rotar.</span></p>
+    {:else if noPhoto}
+      <p class="hint">Función sin foto. <span class="muted">Para sumar más pantallas, juntalas y tocá "Recalibrar todo".</span></p>
     {:else}
       <p class="hint">Desde acá se ve completo. <span class="muted">No muevas el celu ni las pantallas.</span></p>
     {/if}

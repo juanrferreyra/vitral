@@ -11,8 +11,9 @@ import {
   type RotatedRect,
   type Vec2,
 } from '@vitral/shared/geometry';
-import { screenHomography, type Content, type RoomState } from '@vitral/shared/protocol';
-import { findScene } from '../content/catalog';
+import { screenHomography, type ClientMessage, type Content, type RoomState } from '@vitral/shared/protocol';
+import { findScene, findVideo } from '../content/catalog';
+import { TEST_IMAGE_ASPECT } from '../render/testImage';
 import { plainFraming } from '../scenes/blackhole/well';
 
 const MIN_SIZE = 0.01;
@@ -81,6 +82,11 @@ export function coverScreens(quads: Vec2[][], aspect: number): RotatedRect {
 export function startFraming(content: Content, quads: Vec2[][], aspect: number): RotatedRect {
   if (content.kind !== 'scene') return coverScreens(quads, aspect);
   return findScene(content.id)?.startFraming?.(quads) ?? plainFraming(quads);
+}
+
+/** Proporción (ancho sobre alto) de un contenido que se encuadra: los videos traen la suya; el resto, la de la imagen de prueba. */
+export function contentAspect(content: Content): number {
+  return content.kind === 'video' ? (findVideo(content.id)?.aspect ?? 16 / 9) : TEST_IMAGE_ASPECT;
 }
 
 /** Las escenas reciben el camino ya calculado: así todas las pantallas recorren exactamente el mismo. */
@@ -179,6 +185,49 @@ export function screenAt<T extends { quad: Vec2[] }>(screens: T[], point: Vec2, 
  */
 export function movePlace(place: Mat3, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2): Mat3 {
   return multiply(fingerMove(prevA, prevB, curA, curB), place);
+}
+
+/** Con qué escena arranca una función sin foto: una que luce en una sola pantalla y responde al primer toque. */
+export const SOLO_SCENE = 'fireworks';
+
+/** El lugar de una pantalla que está sola: todo el ancho del lienzo, con su propia proporción (`aspect`, ancho sobre alto). */
+export function soloPlace(aspect: number): Mat3 {
+  return [1, 0, 0, 0, 1 / aspect, 0, 0, 0, 1];
+}
+
+/**
+ * Los mensajes con que una pantalla arranca la función sin foto: toma la dirección y pasa directo a mostrar, sin
+ * ubicar a nadie. Su propio lugar lo pide después, con `soloFit`.
+ */
+export function soloStart(viewport: { width: number; height: number }, owner: number, seed: number): ClientMessage[] {
+  const quads = [screenQuad(soloPlace(viewport.width / viewport.height))];
+  const content = sceneContent(SOLO_SCENE, quads, seed, [owner]);
+  return [
+    { type: 'claimDirector' },
+    { type: 'calibration', photo: { width: viewport.width, height: viewport.height }, devices: {}, framing: startFraming(content, quads, contentAspect(content)), content },
+    { type: 'play' },
+  ];
+}
+
+/**
+ * Los mensajes con que una pantalla que está sola ocupa todo el lienzo y rearma lo que se muestra a su medida. Sirve al
+ * arrancar sin foto y cada vez que su tamaño cambia (pantalla completa, girar el teléfono), que le hace perder el lugar.
+ */
+export function soloFit(content: Content | undefined, aspect: number, owner: number): ClientMessage[] {
+  const place = soloPlace(aspect);
+  const quads = [screenQuad(place)];
+  const next = content?.kind === 'scene' ? sceneContent(content.id, quads, content.seed, [owner]) : content;
+  // Si lo que se muestra ya está armado para este lugar (recién arrancó), no se lo reinicia.
+  const rebuilt = next && (next.kind !== 'scene' || JSON.stringify(next) !== JSON.stringify(content));
+  return [
+    { type: 'place', status: 'manual', homography: [...place] },
+    ...(rebuilt ? [{ type: 'setContent', content: next, framing: startFraming(next, quads, contentAspect(next)), resume: true } satisfies ClientMessage] : []),
+  ];
+}
+
+/** Si la función arrancó sin foto: ninguna pantalla quedó ubicada por la cámara, así que quien dirige no tiene qué mirar por ella. */
+export function photoless(room: RoomState): boolean {
+  return room.phase === 'showing' && !room.devices.some((d) => d.calibration?.homography && ['ok', 'partial', 'doubtful'].includes(d.calibration.status));
 }
 
 /**

@@ -97,8 +97,13 @@
   });
   const fingers = new Map<number, Vec2>();
   const overview = $derived(me.calibration?.status === 'overview');
+  /**
+   * Una sola pantalla, en la mano de quien la prueba: no hay mesa ni vecinas contra las que haya que quedarse quieta,
+   * así que los sensores no giran la imagen ni avisan que la movieron.
+   */
+  const solo = $derived(client.isDirector && room.devices.every((d) => d.id === me.id || !d.connected));
   // Que la hayan movido no frena nada: el juego sigue y se ofrece acomodarla.
-  const hintShown = $derived(!!homography && !placing && !overview && !failed && !blocked && !sensorsSilent);
+  const hintShown = $derived(!!homography && !placing && !overview && !failed && !blocked && (!sensorsSilent || solo));
   const calibrationKey = $derived(JSON.stringify(me.calibration ?? null));
   /** Cuánto se espera a que la sala confirme el lugar antes de soltar el borrador (ms). */
   const CONFIRM_WAIT_MS = 3000;
@@ -200,7 +205,7 @@
   function applyHomography() {
     homographyFrame = 0;
     if (!renderer || !homography) return;
-    appliedAngle = tracker.current.angle;
+    appliedAngle = solo ? 0 : tracker.current.angle;
     const screen = (placing && mapMode && mapView) || draft || (appliedAngle ? rotateScreen(homography, appliedAngle, { width, height }) : homography);
     screenToCanvas = screen;
     renderer.setHomography(screen);
@@ -214,7 +219,7 @@
     const turned = Math.abs(Math.atan2(Math.sin(local.angle - saved.angle), Math.cos(local.angle - saved.angle)));
     const differs = local.moved !== saved.moved || turned >= REPORT_STEP;
     const now = performance.now();
-    if (!homography || !client.connected || !differs) return;
+    if (!homography || !client.connected || !differs || solo) return;
     const wait = lastReport + REPORT_INTERVAL_MS - now;
     if (!force && wait > 0) {
       reportTimer ??= setTimeout(() => {
@@ -231,7 +236,7 @@
   function onMotion(state: MotionState) {
     sensorsHeard = true;
     sensorsSilent = false;
-    if (!homography) return;
+    if (!homography || solo) return;
     if (state.angle !== appliedAngle && !homographyFrame) homographyFrame = requestAnimationFrame(applyHomography);
     const flipped = state.moved !== moved;
     moved = state.moved;
@@ -503,6 +508,8 @@
   // Quien entra con la función andando, o quien dirige al sumarse, no espera a nadie: ve la escena entera hasta elegir lugar.
   $effect(() => {
     if (homography || !client.connected || room.phase !== 'showing') return;
+    // A quien está solo le da su lugar la vista de la sala: no tiene "todo" que mirar.
+    if (solo) return;
     const fit = overviewHomography(untrack(otherQuads), width / height);
     client.send({ type: 'place', status: 'overview', homography: [...fit] });
   });
@@ -565,7 +572,7 @@
   <div class="toast">{failed}</div>
 {:else if blocked}
   <button class="fill center unblock" onclick={() => video?.resume()}>Tocá para empezar</button>
-{:else if sensorsSilent}
+{:else if sensorsSilent && !solo}
   <button class="sensors" onclick={enableSensors}>Tocá para que siga los giros</button>
 {:else if hint && !overview}
   {#key tapFlash}
@@ -580,7 +587,7 @@
   </div>
   {#if overview}
     <button class="notice" onclick={startPlacing}>Estás viendo todo. Tocá para elegir tu lugar</button>
-  {:else if moved}
+  {:else if moved && !solo}
     <div class="notice">
       Me movieron
       <button class="link" onclick={startPlacing}>Acomodar</button>

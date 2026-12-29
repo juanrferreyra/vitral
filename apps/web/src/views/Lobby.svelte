@@ -8,7 +8,8 @@
   import HomeScreenTip from './HomeScreenTip.svelte';
   import type { RoomClient } from '../net/roomClient.svelte';
 
-  let { client }: { client: RoomClient } = $props();
+  /** `onSolo`: arranca la función sin foto, con esta sola pantalla. */
+  let { client, onSolo }: { client: RoomClient; onSolo: () => void } = $props();
 
   const me = $derived(client.me!);
   const screens = $derived(client.room!.devices.filter((d) => d.connected));
@@ -68,6 +69,11 @@
     await prepareScreen();
     client.send({ type: 'claimDirector' });
   }
+
+  async function solo() {
+    await prepareScreen();
+    onSolo();
+  }
 </script>
 
 <main class="fill lobby">
@@ -108,6 +114,12 @@
   <footer>
     <button class:secondary={me.ready} onclick={toggleReady}>{me.ready ? '✓ Listo' : 'Estoy listo'}</button>
     <button class="secondary" onclick={claimDirector}>📷 Yo saco la foto</button>
+    {#if screens.length === 1}
+      <button class="secondary solo" onclick={solo}>
+        ▶ Probar con esta sola
+        <span class="muted">Sin foto, para ver qué hace</span>
+      </button>
+    {/if}
   </footer>
   {#if client.error}<p class="error">{client.error}</p>{/if}
 </main>
@@ -209,6 +221,11 @@
     margin-top: auto;
     display: grid;
     gap: 0.6rem;
+  }
+  .solo span {
+    display: block;
+    font-size: 0.75rem;
+    font-weight: 400;
   }
   .error {
     color: var(--bad);

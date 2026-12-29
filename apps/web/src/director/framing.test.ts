@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { invert, polygonArea, project, rotatedCorners, screenQuad, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
 import { cameraFor, plainFraming, START_VIEW, zoomed, zoomFor } from '../scenes/blackhole/well';
-import type { RoomState } from '@vitral/shared/protocol';
-import { calibratedScreens, coverScreens, dragPlace, dragView, movePlace, overviewHomography, pinch, rotateAround, sceneContent, screenAt, staleScene, startFraming, startPlace, zoomAround } from './framing';
+import { applyMessage, createRoom, parseClientMessage, PROTOCOL_VERSION, type ClientMessage, type RoomState } from '@vitral/shared/protocol';
+import { calibratedScreens, coverScreens, dragPlace, dragView, movePlace, overviewHomography, photoless, pinch, rotateAround, sceneContent, screenAt, soloFit, soloStart, staleScene, startFraming, startPlace, zoomAround } from './framing';
 
 const square: RotatedRect = { x: 0, y: 0, width: 2, height: 1, rotation: 0 };
 
@@ -257,5 +257,83 @@ describe('ubicarse a mano', () => {
     expect(staleScene(content, relocated)).toEqual({ outside: 0, moved: true });
     expect(staleScene(content, roomOf(screenOf('b', 1, right)))).toEqual({ outside: 0, moved: true });
     expect(staleScene({ kind: 'testImage' }, withNewcomer)).toEqual({ outside: 0, moved: false });
+  });
+});
+
+describe('función sin foto', () => {
+  const phone = { width: 390, height: 844 };
+  const alone = 'device-sola-1';
+  const friend = 'device-amiga-2';
+
+  function lobbyWith(...deviceIds: string[]): RoomState {
+    return deviceIds.reduce((room, id) => send(room, id, [{ type: 'hello', v: PROTOCOL_VERSION, deviceId: id, secret: `${id}-secret-value`, name: 'Celu', viewport: { ...phone, dpr: 3 } }]), createRoom('ABCD', 0));
+  }
+
+  function send(room: RoomState, deviceId: string, messages: ClientMessage[]): RoomState {
+    return messages.reduce((current, message) => {
+      const overTheWire = parseClientMessage(JSON.parse(JSON.stringify(message)));
+      if (!overTheWire) throw new Error(`La sala no entendería el mensaje ${message.type}`);
+      const result = applyMessage(current, deviceId, overTheWire, 1);
+      if (!result.ok) throw new Error(result.message);
+      return result.room;
+    }, room);
+  }
+
+  it('una pantalla sola arranca la función sin que nadie la fotografíe y ocupa el lienzo entero', () => {
+    const started = send(lobbyWith(alone), alone, soloStart(phone, 0, 7));
+    const fit = soloFit(started.content, phone.width / phone.height, 0);
+    const fitted = send(started, alone, fit);
+    const [screen] = calibratedScreens(fitted);
+    const content = fitted.content;
+
+    expect(started).toMatchObject({ phase: 'showing', directorId: alone, playback: { playing: true } });
+    expect(calibratedScreens(started)).toEqual([]);
+    expect(screen?.owner).toBe(0);
+    expect(screen?.quad[2]!.x).toBeCloseTo(1);
+    expect(screen?.quad[2]!.y).toBeCloseTo(phone.height / phone.width);
+    expect(content).toMatchObject({ kind: 'scene', id: 'fireworks', seed: 7, owners: [0] });
+    expect(content?.kind === 'scene' && content.screens).toEqual([screen?.quad]);
+    expect(fit.map((message) => message.type)).toEqual(['place']);
+    expect(fitted.playback?.playing).toBe(true);
+    expect(staleScene(content, fitted)).toEqual({ outside: 0, moved: false });
+  });
+
+  it('al girar el teléfono la pantalla sola vuelve a ocupar todo, con la misma escena armada a su nueva medida', () => {
+    const upright = send(lobbyWith(alone), alone, soloStart(phone, 0, 7));
+    const river = sceneContent('river', [screenQuad([1, 0, 0, 0, 2, 0, 0, 0, 1])], 31, [0]);
+    const choseRiver = send(upright, alone, [...soloFit(upright.content, phone.width / phone.height, 0), { type: 'setContent', content: river }, { type: 'play' }]);
+    const turned = send(choseRiver, alone, [{ type: 'viewport', viewport: { width: phone.height, height: phone.width, dpr: 3 } }]);
+    const refitted = send(turned, alone, soloFit(turned.content, phone.height / phone.width, 0));
+    const [screen] = calibratedScreens(refitted);
+
+    expect(calibratedScreens(turned)).toEqual([]);
+    expect(screen?.quad[2]!.y).toBeCloseTo(phone.width / phone.height);
+    expect(refitted.content).toMatchObject({ kind: 'scene', id: 'river', seed: 31, owners: [0] });
+    expect(refitted.content?.kind === 'scene' && refitted.content.screens).toEqual([screen?.quad]);
+    expect(refitted.playback?.playing).toBe(true);
+  });
+
+  it('sin escena, la pantalla sola igual ocupa el lienzo; un video se vuelve a encuadrar para cubrirla', () => {
+    const wide = 2;
+    const video = { kind: 'video', id: 'vida' } as const;
+    const [, reframe] = soloFit(video, wide, 0);
+
+    expect(soloFit(undefined, wide, 0)).toEqual([{ type: 'place', status: 'manual', homography: [1, 0, 0, 0, 0.5, 0, 0, 0, 1] }]);
+    expect(reframe).toMatchObject({ type: 'setContent', content: video, resume: true });
+    expect(reframe?.type === 'setContent' && reframe.framing).toMatchObject({ x: 0, width: 1 });
+  });
+
+  it('una función es sin foto mientras ninguna pantalla haya sido ubicada por la cámara', () => {
+    const withFriend = send(lobbyWith(alone, friend), alone, soloStart(phone, 0, 7));
+    const friendByHand = send(withFriend, friend, [{ type: 'place', status: 'manual', homography: [0.3, 0, 0.2, 0, 0.6, 0.1, 0, 0, 1] }]);
+    const photographed = send(lobbyWith(alone, friend), alone, [
+      { type: 'claimDirector' },
+      { type: 'calibration', photo: { width: 1280, height: 720 }, devices: { [friend]: { status: 'partial', markers: 2, homography: [0.3, 0, 0.2, 0, 0.6, 0.1, 0, 0, 1] } }, framing: { x: 0, y: 0, width: 1, height: 1, rotation: 0 }, content: { kind: 'testImage' } },
+    ]);
+
+    expect(photoless(lobbyWith(alone))).toBe(false);
+    expect(photoless(withFriend)).toBe(true);
+    expect(photoless(friendByHand)).toBe(true);
+    expect(photoless(photographed)).toBe(false);
   });
 });
