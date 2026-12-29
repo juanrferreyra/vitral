@@ -4,6 +4,7 @@ import {
   multiply,
   boundingRect,
   coverRect,
+  insideQuad,
   polygonArea,
   screenQuad,
   type Mat3,
@@ -161,6 +162,23 @@ export function startPlace(quads: Vec2[][], aspect: number): Mat3 {
   const around = quads.length ? boundingRect(quads.flat()) : { x: 0, y: 0, width: 1, height: 1 };
   const [width, height] = [Math.sqrt(area * aspect), Math.sqrt(area / aspect)];
   return [width, 0, around.x + around.width / 2 - width / 2, 0, height, around.y + around.height / 2 - height / 2, 0, 0, 1];
+}
+
+/**
+ * La pantalla que hay bajo un punto del lienzo. Si hay varias encimadas, la más chica: es la que cuesta más agarrar.
+ * La que ya está agarrada (`held`) gana siempre que el punto caiga adentro: una recién ubicada puede quedar encima de otra igual.
+ */
+export function screenAt<T extends { quad: Vec2[] }>(screens: T[], point: Vec2, held?: T): T | undefined {
+  if (held && insideQuad(held.quad, point)) return held;
+  return screens.filter((screen) => insideQuad(screen.quad, point)).sort((a, b) => polygonArea(a.quad) - polygonArea(b.quad))[0];
+}
+
+/**
+ * Mueve el lugar de una pantalla con los dedos ya pasados al lienzo: lo que tenía bajo cada dedo sigue bajo ese dedo.
+ * Es `dragPlace` para un mapa que no deforma, como la foto de quien dirige.
+ */
+export function movePlace(place: Mat3, prevA: Vec2, prevB: Vec2, curA: Vec2, curB: Vec2): Mat3 {
+  return multiply(fingerMove(prevA, prevB, curA, curB), place);
 }
 
 /**

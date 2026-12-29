@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { rotatedCorners, screenQuad, splinePolyline, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
-  import { screenHomography, type CalibrationStatus, type DeviceCalibration, type DeviceState } from '@vitral/shared/protocol';
+  import { rotatedCorners, screenQuad, splinePolyline, type Mat3, type RotatedRect, type Vec2 } from '@vitral/shared/geometry';
+  import { placeable, screenHomography, type CalibrationStatus, type DeviceCalibration, type DeviceState } from '@vitral/shared/protocol';
   import type { DetectRequest, DetectResponse } from '../calibration/detector.worker';
   import DetectorWorker from '../calibration/detector.worker?worker';
   import { MarkerAccumulator, solveCalibration, type DeviceSolution } from '../calibration/solve';
-  import { coverScreens, pinch, rotateAround, zoomAround } from '../director/framing';
+  import { coverScreens, movePlace, pinch, rotateAround, screenAt, startPlace, zoomAround } from '../director/framing';
   import { findScene, findVideo } from '../content/catalog';
   import { cameraFor, zoomed, zoomFor } from '../scenes/blackhole/well';
   import { colorFor } from '../lib/device';
@@ -37,6 +37,13 @@
   let editing = $state(false);
   /** Encuadre mientras el director lo arrastra, antes de que vuelva confirmado por el servidor. */
   let localFraming = $state<RotatedRect | null>(null);
+  /**
+   * Acomodar a mano la pantalla de otro, sobre la foto: se elige una (`picked`) y los dedos mueven su contorno.
+   * `placeDraft` es el lugar mientras se arrastra; al soltar se manda a la sala y se muestra hasta que vuelve confirmado.
+   */
+  let arranging = $state(false);
+  let picked = $state<string | null>(null);
+  let placeDraft = $state<Mat3 | null>(null);
 
   const room = $derived(client.room!);
   const calibrating = $derived(room.phase === 'calibrating');
@@ -185,6 +192,18 @@
     ctx.fillText('Horizonte', left.x + 6, left.y - 6);
   }
 
+  function placeOf(device: DeviceState): Mat3 | undefined {
+    if (device.id === picked && placeDraft) return placeDraft;
+    return device.calibration?.status === 'overview' ? undefined : screenHomography(device);
+  }
+
+  /** Las pantallas con lugar, con su contorno en el lienzo. */
+  const placedScreens = () =>
+    room.devices.flatMap((device) => {
+      const place = placeOf(device);
+      return place ? [{ deviceId: device.id, quad: screenQuad(place) }] : [];
+    });
+
   function drawOverlay() {
     const m = viewMapping();
     const { rect, frame, scale, offsetX, offsetY } = m;
@@ -196,15 +215,13 @@
     ctx.clearRect(0, 0, rect.width, rect.height);
     if (!frame.width) return;
     if (!calibrating) drawContentPreview(ctx, m, dpr);
-    if (!showOutlines) return;
+    if (!showOutlines && !arranging) return;
 
     const shown = calibrating
       ? solutions
-      : room.devices.flatMap((d) => {
-          const homography = screenHomography(d);
-          if (!homography || !room.photo || d.calibration?.status === 'overview') return [];
-          return [{ deviceId: d.id, quad: screenQuad(homography).map((p) => ({ x: p.x * room.photo!.width, y: p.y * room.photo!.width })) }];
-        });
+      : room.photo
+        ? placedScreens().map(({ deviceId, quad }) => ({ deviceId, quad: quad.map((p) => ({ x: p.x * room.photo!.width, y: p.y * room.photo!.width })) }))
+        : [];
 
     for (const solution of shown) {
       if (!solution.quad) continue;
@@ -217,6 +234,13 @@
         else ctx.lineTo(x, y);
       });
       ctx.closePath();
+      if (arranging && solution.deviceId === picked) {
+        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        ctx.fill();
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = '#fff';
+        ctx.stroke();
+      }
       ctx.lineWidth = 3;
       ctx.strokeStyle = device ? colorFor(device.number) : '#fff';
       ctx.stroke();
@@ -254,6 +278,7 @@
   }
 
   function recalibrate() {
+    sendPlace();
     accumulator.clear();
     solutions = [];
     editing = false;
@@ -293,7 +318,135 @@
     sendTimer = setTimeout(sendFraming, wait);
   }
 
+  // --- Acomodar pantallas: se toca una para elegirla; un dedo la corre, dos la agrandan y giran.
+  const CONFIRM_WAIT_MS = 3000;
+  const WHEEL_SETTLE_MS = 300;
+  /** Cuánto tiene que correrse un dedo (px) para que sea un arrastre: un toque para elegir no mueve nada. */
+  const DRAG_START = 7;
+  /** Los dedos van en píxeles: el panel de abajo puede cambiar de alto en pleno gesto y correr la foto. */
+  const placeFingers = new Map<number, Vec2>();
+  let fingerCount = $state(0);
+  let dragging = false;
+  /** El borrador tiene cambios que la sala todavía no recibió. */
+  let unsent = false;
+  /** Lo último que se mandó, y cuándo: el borrador se suelta cuando la sala devuelve eso mismo, o si tarda demasiado. */
+  let sent = '';
+  let sentAt = 0;
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  let wheelTimer: ReturnType<typeof setTimeout> | undefined;
+  const pickedHomography = $derived(JSON.stringify(room.devices.find((d) => d.id === picked)?.calibration?.homography ?? null));
+
+  function pick(deviceId: string | null) {
+    if (deviceId === picked) return;
+    sendPlace();
+    picked = deviceId;
+    placeDraft = null;
+    sent = '';
+  }
+
+  /**
+   * Desde la lista: elige la pantalla y, si no tenía lugar (no salió en la foto o mira la escena entera), le propone uno
+   * en el medio. No se manda hasta que la arrastren: un toque sin querer no saca a nadie de mirar la escena entera.
+   */
+  function pickChip(device: DeviceState) {
+    pick(device.id);
+    if (placeOf(device)) return;
+    const proposed = startPlace(placedScreens().map((screen) => screen.quad), device.viewport.width / device.viewport.height);
+    if (placeable(proposed, 'manual')) placeDraft = proposed;
+  }
+
+  function sendPlace() {
+    clearTimeout(wheelTimer);
+    if (!unsent) return;
+    unsent = false;
+    // Sin conexión el lugar no llegaría: se vuelve al que tiene la sala.
+    if (!picked || !placeDraft || !client.connected) return void (placeDraft = null);
+    const homography = [...placeDraft];
+    client.send({ type: 'place', device: picked, status: 'manual', homography });
+    sent = JSON.stringify(homography);
+    sentAt = performance.now();
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(settle, CONFIRM_WAIT_MS);
+  }
+
+  /** Suelta el borrador cuando la sala ya tiene ese lugar, o si no lo confirmó a tiempo (lo rechazó). Nunca en pleno gesto. */
+  function settle() {
+    if (unsent || placeFingers.size || !sent || !placeDraft) return;
+    if (sent === pickedHomography || performance.now() - sentAt >= CONFIRM_WAIT_MS) placeDraft = null;
+  }
+
+  /** Un lugar solo vale si la sala lo aceptaría: ni dado vuelta, ni microscópico, ni enorme. */
+  function tryPlace(next: Mat3) {
+    if (!placeable(next, 'manual')) return;
+    placeDraft = next;
+    unsent = true;
+    drawOverlay();
+  }
+
+  const pickedPlace = () => {
+    const device = room.devices.find((d) => d.id === picked);
+    return device && placeOf(device);
+  };
+
+  function placeDown(event: PointerEvent) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (!placeFingers.size) {
+      const screens = placedScreens();
+      // Tocar afuera no suelta la elegida: así una pantalla chiquita se puede pellizcar con los dedos alrededor.
+      const under = screenAt(screens, viewToCanvas(event), screens.find((screen) => screen.deviceId === picked));
+      if (under) pick(under.deviceId);
+      dragging = false;
+    } else dragging = true;
+    if (!picked || placeFingers.size >= 2) return;
+    try {
+      overlay.setPointerCapture(event.pointerId);
+    } catch {
+      // Sin captura, un dedo que se va del borde termina en pointercancel o pointerup igual.
+    }
+    placeFingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    fingerCount = placeFingers.size;
+  }
+
+  function placeMove(event: PointerEvent) {
+    const before = placeFingers.get(event.pointerId);
+    const place = pickedPlace();
+    if (!before || !place) return;
+    // Un mouse que soltó el botón fuera de la ventana no avisa: sin botón apretado, ya no arrastra.
+    if (event.pointerType === 'mouse' && event.buttons === 0) return placeUp(event);
+    const now = { x: event.clientX, y: event.clientY };
+    if (!dragging) {
+      if (Math.hypot(now.x - before.x, now.y - before.y) < DRAG_START) return;
+      dragging = true;
+      placeFingers.set(event.pointerId, now);
+      return;
+    }
+    const other = [...placeFingers].find(([id]) => id !== event.pointerId)?.[1] ?? before;
+    placeFingers.set(event.pointerId, now);
+    const mapping = viewMapping();
+    const onCanvas = (finger: Vec2) => viewToCanvas({ clientX: finger.x, clientY: finger.y }, mapping);
+    tryPlace(movePlace(place, onCanvas(before), onCanvas(other), onCanvas(now), onCanvas(other === before ? now : other)));
+  }
+
+  function placeUp(event: { pointerId: number }) {
+    placeFingers.delete(event.pointerId);
+    fingerCount = placeFingers.size;
+    if (placeFingers.size) return;
+    sendPlace();
+    settle();
+  }
+
+  function placeWheel(event: WheelEvent, delta: number) {
+    const place = pickedPlace();
+    if (!place) return;
+    const at = viewToCanvas(event);
+    const to = event.shiftKey ? { x: at.x + Math.cos(delta * 0.002), y: at.y + Math.sin(delta * 0.002) } : { x: at.x + Math.exp(-delta * 0.0015), y: at.y };
+    tryPlace(movePlace(place, at, { x: at.x + 1, y: at.y }, at, to));
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(sendPlace, WHEEL_SETTLE_MS);
+  }
+
   function onPointerDown(event: PointerEvent) {
+    if (arranging) return placeDown(event);
     if (!editing || !framing) return;
     overlay.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, viewToCanvas(event));
@@ -301,6 +454,7 @@
   }
 
   function onPointerMove(event: PointerEvent) {
+    if (arranging) return placeMove(event);
     if (!editing || !framing || !pointers.has(event.pointerId)) return;
     const previous = new Map(pointers);
     pointers.set(event.pointerId, viewToCanvas(event));
@@ -309,6 +463,7 @@
   }
 
   function onPointerUp(event: PointerEvent) {
+    if (arranging) return placeUp(event);
     pointers.delete(event.pointerId);
     activePointers = pointers.size;
     if (pointers.size === 0) sendFraming();
@@ -318,10 +473,12 @@
   const WHEEL_UNIT = [1, 16, 400];
 
   function onWheel(event: WheelEvent) {
-    if (!editing || !framing) return;
+    if (!arranging && (!editing || !framing)) return;
     event.preventDefault();
     // Con Shift, varios navegadores y macOS convierten la rueda en scroll horizontal: el valor llega en deltaX.
     const delta = (event.deltaY || event.deltaX) * (WHEEL_UNIT[event.deltaMode] ?? 1);
+    if (arranging) return placeWheel(event, delta);
+    if (!framing) return;
     const anchor = viewToCanvas(event);
     if (event.shiftKey && upright) return;
     queueFraming(event.shiftKey ? rotateAround(framing, anchor, delta * 0.002) : zoomAround(framing, anchor, Math.exp(-delta * 0.0015)));
@@ -341,6 +498,28 @@
       pointers.clear();
       activePointers = 0;
       localFraming = null;
+    });
+  });
+
+  // Cuando la sala trae novedades del lugar de la pantalla elegida, manda ella; y si se fue del grupo, se suelta.
+  $effect(() => {
+    void pickedHomography;
+    void fingerCount;
+    untrack(() => {
+      if (picked && !room.devices.some((d) => d.id === picked)) pick(null);
+      settle();
+    });
+  });
+
+  $effect(() => {
+    if (arranging && !calibrating) return;
+    untrack(() => {
+      sendPlace();
+      placeFingers.clear();
+      fingerCount = 0;
+      arranging = false;
+      picked = null;
+      placeDraft = null;
     });
   });
 
@@ -411,6 +590,8 @@
 
     return () => {
       clearTimeout(sendTimer);
+      sendPlace();
+      clearTimeout(confirmTimer);
       stopped = true;
       worker.terminate();
       stream?.getTracks().forEach((t) => t.stop());
@@ -423,6 +604,9 @@
     void showOutlines;
     void editing;
     void framing;
+    void arranging;
+    void picked;
+    void placeDraft;
     if (overlay) drawOverlay();
   });
 </script>
@@ -433,11 +617,12 @@
     <video bind:this={video} playsinline muted></video>
     <canvas
       bind:this={overlay}
-      class:editing
+      class:editing={editing || arranging}
       onpointerdown={onPointerDown}
       onpointermove={onPointerMove}
       onpointerup={onPointerUp}
       onpointercancel={onPointerUp}
+      onlostpointercapture={(event) => arranging && placeUp(event)}
       onwheel={onWheel}
     ></canvas>
     {#if cameraError}<div class="center fill camera-error">{cameraError}</div>{/if}
@@ -450,6 +635,11 @@
         <span class="muted">{located.length}/{screens.length} ubicadas · {Math.round(detectMs)} ms</span>
       </p>
       {#if detectError}<p class="hint error">{detectError}</p>{/if}
+    {:else if arranging}
+      <p class="hint">
+        Tocá una pantalla y arrastrala a su lugar; con dos dedos, agrandala y girala.
+        <span class="muted">Las que no tienen lugar: elegilas en la lista y arrastralas. En la compu: rueda = tamaño, Shift + rueda = girar.</span>
+      </p>
     {:else if editing}
       <p class="hint">Arrastrá para mover; con dos dedos, escalá y rotá. <span class="muted">En la compu: rueda = zoom, Shift + rueda = rotar.</span></p>
     {:else}
@@ -461,8 +651,15 @@
         {@const status = statusOf(device.id)}
         {@const motion = calibrating ? null : motionLabel(device, status)}
         <li class={device.motion?.moved && !calibrating ? 'moved' : status}>
-          <span class="dot" style:background={colorFor(device.number)}>{device.number + 1}</span>
-          {motion ?? (status === 'waiting' ? (device.markers ? 'Buscando…' : 'Sin patrón') : STATUS_LABEL[status])}
+          {#snippet chip()}
+            <span class="dot" style:background={colorFor(device.number)}>{device.number + 1}</span>
+            {motion ?? (status === 'waiting' ? (device.markers ? 'Buscando…' : 'Sin patrón') : STATUS_LABEL[status])}
+          {/snippet}
+          {#if arranging}
+            <button class="pick" class:picked={device.id === picked} aria-pressed={device.id === picked} aria-label={`Acomodar la pantalla ${device.number + 1}`} onclick={() => pickChip(device)}>{@render chip()}</button>
+          {:else}
+            {@render chip()}
+          {/if}
         </li>
       {/each}
     </ul>
@@ -475,7 +672,7 @@
         <button class="secondary" onclick={() => client.send({ type: 'releaseDirector' })}>Salir</button>
       </div>
     {:else}
-      <ShowControls {client} bind:editing bind:showOutlines onRecalibrate={recalibrate} onFraming={queueFraming} {onJoin} />
+      <ShowControls {client} bind:editing bind:arranging bind:showOutlines onRecalibrate={recalibrate} onFraming={queueFraming} {onJoin} />
     {/if}
   </section>
 </main>
@@ -551,6 +748,20 @@
   .chips li.missing,
   .chips li.moved {
     background: color-mix(in srgb, var(--bad) 35%, #252b38);
+  }
+  .pick {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: -0.2rem -0.7rem -0.2rem -0.2rem;
+    padding: 0.2rem 0.7rem 0.2rem 0.2rem;
+    border-radius: 999px;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
+  .pick.picked {
+    box-shadow: 0 0 0 2px #fff;
   }
   .dot {
     width: 1.4rem;

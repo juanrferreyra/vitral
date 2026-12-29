@@ -9,6 +9,7 @@
   let {
     client,
     editing = $bindable(false),
+    arranging = $bindable(false),
     showOutlines = $bindable(true),
     onRecalibrate,
     onFraming,
@@ -16,6 +17,8 @@
   }: {
     client: RoomClient;
     editing?: boolean;
+    /** Quien dirige está corriendo de lugar las pantallas de los demás sobre la foto. */
+    arranging?: boolean;
     showOutlines?: boolean;
     onRecalibrate: () => void;
     /** El encuadre pasa por el editor del director, que mantiene su copia local en sintonía. */
@@ -106,10 +109,28 @@
 <div class="row wrap">
   <button class="secondary small" onclick={onJoin}>📱 Sumar mi pantalla</button>
   {#if framable}
-    <button class="secondary small" class:active={editing} onclick={() => (editing = !editing)}>
+    <button
+      class="secondary small"
+      class:active={editing}
+      onclick={() => {
+        editing = !editing;
+        arranging = false;
+      }}
+    >
       {editing ? '✓ Listo' : '✋ Encuadre'}
     </button>
   {/if}
+  <button
+    class="secondary small"
+    class:active={arranging}
+    aria-pressed={arranging}
+    onclick={() => {
+      arranging = !arranging;
+      editing = false;
+    }}
+  >
+    {arranging ? '✓ Listo' : '↔ Acomodar pantallas'}
+  </button>
   {#if editing && content}
     <button
       class="secondary small"
