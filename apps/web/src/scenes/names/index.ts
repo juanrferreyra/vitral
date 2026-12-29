@@ -26,7 +26,8 @@ function sparkle(column: number, row: number, tick: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-const vertex = /* glsl */ `
+/** El LED del cartel: lo usan también otras escenas que escriben con lucecitas. */
+export const ledVertex = /* glsl */ `
   uniform vec2 uPixels;
   attribute vec3 aColor;
   attribute float aSize;
@@ -44,7 +45,7 @@ const vertex = /* glsl */ `
   }
 `;
 
-const fragment = /* glsl */ `
+export const ledFragment = /* glsl */ `
   varying vec3 vColor;
   varying float vGlow;
   void main() {
@@ -97,7 +98,7 @@ export function namesLayer(content: SceneContent): Layer | null {
     sizes.fill(panel.pitch * 0.5, start, start + panel.columns * ROWS);
     return start + panel.columns * ROWS;
   }, 0);
-  const leds = new THREE.Points(geometry, new THREE.ShaderMaterial({ uniforms, vertexShader: vertex, fragmentShader: fragment, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, transparent: true }));
+  const leds = new THREE.Points(geometry, new THREE.ShaderMaterial({ uniforms, vertexShader: ledVertex, fragmentShader: ledFragment, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, transparent: true }));
   leds.frustumCulled = false;
   add(root, leds);
 

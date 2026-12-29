@@ -32,6 +32,7 @@ export const SCENES: ScenePreset[] = [
   { id: 'blackhole', title: 'Agujero negro', framable: true, startFraming: horizonFraming },
   { id: 'lightning', title: 'Rayo' },
   { id: 'names', title: 'Ola de nombres' },
+  { id: 'flap', title: 'Tablero de aeropuerto' },
   { id: 'snake', title: 'Serpiente' },
   { id: 'band', title: 'La Banda' },
 ];

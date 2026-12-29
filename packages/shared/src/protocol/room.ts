@@ -26,7 +26,8 @@ export const TAP_INTERVAL_MS = 1000;
  * vuelta dura menos de 60 s aun con 40 pantallas chicas y lejanas); en los fuegos, lo que dura un cohete con sus
  * chispas; en el rayo, lo que se ve un rayo más el tramo en que se decide si sale, y en la serpiente, el turno
  * entero en que se puso una fruta más lo que el cuerpo tarda en pasar; en el río, lo que dura una ola de color, y en el agujero negro, lo que vuela un
- * planeta más lo que dura la masa tocada que más lo pudo atraer, desde que nace. En las demás escenas no se guardan.
+ * planeta más lo que dura la masa tocada que más lo pudo atraer, desde que nace; en el cartel de nombres, el rato en que se
+ * cuentan los alientos, y en el tablero de aeropuerto, dos cambios de tablero. En las demás escenas no se guardan.
  */
 export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['grandprix', 300],
@@ -37,6 +38,7 @@ export const TAP_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['river', 10],
   ['band', 10],
   ['names', 50],
+  ['flap', 30],
   ['blackhole', 320],
 ]);
 /** Topes dentro de la ventana: lo que pasa de acá se rechaza, nunca desaloja un toque anterior. */

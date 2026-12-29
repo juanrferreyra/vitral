@@ -3,6 +3,7 @@ import type { Layer } from '../render/warpedRenderer';
 import { bandLayer } from './band';
 import { blackHoleLayer } from './blackhole';
 import { fireworksLayer } from './fireworks';
+import { flapLayer } from './flap';
 import { lightningLayer } from './lightning';
 import { namesLayer } from './names';
 import { snakeLayer } from './snake';
@@ -20,6 +21,7 @@ const FACTORIES: Record<string, (content: SceneContent) => Layer | null> = {
   blackhole: blackHoleLayer,
   lightning: lightningLayer,
   names: namesLayer,
+  flap: flapLayer,
   snake: snakeLayer,
   band: bandLayer,
 };
